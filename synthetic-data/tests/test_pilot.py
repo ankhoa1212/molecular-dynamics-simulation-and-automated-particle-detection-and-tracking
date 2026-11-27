@@ -1,0 +1,389 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from synthetic_data.config import load_config
+from synthetic_data.pilot import (
+    EVALUATION_SET,
+    check_group_inputs,
+    group_experiments,
+    match,
+    missed_beads,
+    score,
+    score_against_verified,
+    threshold_from_visibilities,
+    verdict,
+    write_group,
+)
+from synthetic_data.realdata import ExcludedVideoError, experiment_splits
+from synthetic_data import verified
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    cfg = load_config()
+    cfg["pilot"]["output_dir"] = str(tmp_path / "pilot")
+    return cfg
+
+
+def test_crop_boxes_map_to_full_frame_centres(cfg, tmp_path):
+    csv = tmp_path / "gt.csv"
+    pd.DataFrame(
+        {
+            "frame": [3],
+            "center_x": [10.0],
+            "center_y": [20.0],
+            "box_x": [0],
+            "box_y": [0],
+            "box_w": [40],
+            "box_h": [40],
+        }
+    ).to_csv(csv, index=False)
+    crop = verified.Crop(csv, "x", (1216, 339), (590, 398), 10)
+    centres = verified.crop_centres(crop)
+    assert centres.iloc[0].tolist() == [30, 1226.0, 359.0]  # slice 3 is video frame 30
+
+
+def test_shipped_crop_config_points_at_the_80_percent_video(cfg):
+    crops = verified.crops(cfg)
+    assert [c.origin_px for c in crops] == [(0, 1384), (1216, 339)]
+    assert all(c.experiment == "2um PS + Au Cit + NaCl 80%" for c in crops)
+
+
+def test_matching_is_one_to_one_within_radius():
+    pred = np.array([[0.0, 0.0], [5.0, 0.0], [100.0, 0.0]])
+    truth = np.array([[1.0, 0.0], [30.0, 0.0]])
+    p, t = match(pred, truth, 22.0)
+    assert sorted(zip(p.tolist(), t.tolist())) == [(0, 0)]
+
+
+def test_per_class_recall_matches_hand_count():
+    truth = pd.DataFrame(
+        {
+            "frame": [0, 0, 0, 0, 1],
+            "x": [0.0, 100.0, 200.0, 300.0, 0.0],
+            "y": [0.0, 0.0, 0.0, 0.0, 0.0],
+            "cls": ["bright", "bright", "faint", "dark", "faint"],
+        }
+    )
+    pred = pd.DataFrame(
+        {"frame": [0, 0, 0, 1], "x": [2.0, 201.0, 500.0, 3.0], "y": [0.0, 1.0, 0.0, 0.0]}
+    )
+    s = score(pred, truth, 22.0)
+    assert s["recall"] == {"bright": 0.5, "faint": 1.0, "dark": 0.0}
+    assert s["rare_recall"] == pytest.approx(2 / 3)
+    assert s["precision"] == pytest.approx(3 / 4)
+    assert s["f1"] == pytest.approx(2 * 3 / (2 * 3 + 1 + 2))
+
+
+def test_frames_without_predictions_count_their_beads_as_missed():
+    truth = pd.DataFrame(
+        {"frame": [0, 1, 1], "x": [0.0, 0.0, 100.0], "y": [0.0] * 3, "cls": ["bright"] * 3}
+    )
+    # Frame 1 has no predictions; frame 9 has no truth (ignored, not a false positive).
+    pred = pd.DataFrame({"frame": [0, 9], "x": [1.0, 50.0], "y": [0.0, 0.0]})
+    s = score(pred, truth, 22.0)
+    assert s["frames"] == 2 and s["frames_without_predictions"] == 1
+    assert s["recall_overall"] == pytest.approx(1 / 3) and s["precision"] == 1.0
+
+
+def test_threshold_recovers_a_known_cut():
+    rng = np.random.default_rng(0)
+    pos = rng.uniform(5.0, 50.0, 500)
+    neg = rng.uniform(1.6, 4.9, 300)
+    fit = threshold_from_visibilities(pos, neg, floor=1.5)
+    assert fit["identified"] and neg.max() < fit["visibility_threshold"] <= pos.min() + 1e-3
+
+
+def test_calibrate_threshold_separates_labeled_beads_from_a_skipped_dimmer_one(
+    cfg, tmp_path, monkeypatch
+):
+    from synthetic_data import pilot
+
+    from beads import bright, frame
+
+    centres = [(100.0, 100.0), (300.0, 120.0), (200.0, 260.0)]
+    image = frame(
+        (360, 420),
+        [bright(centres[0]), bright(centres[1]), dict(bright(centres[2]), core=0.15, ring=-0.05)],
+        seed=3,
+    )
+    crop = verified.Crop(tmp_path / "c" / "gt.csv", "toy-80", (0, 0), (420, 360), 1)
+    monkeypatch.setattr(verified, "crops", lambda cfg: [crop])
+    monkeypatch.setattr(  # the reviewers labeled the two bright beads only
+        verified,
+        "crop_centres",
+        lambda c: pd.DataFrame({"frame": [0, 0], "x": [100.0, 300.0], "y": [100.0, 120.0]}),
+    )
+    monkeypatch.setattr(pilot, "find_video", lambda cfg, e, allow_evaluation=False: Path("t.tif"))
+    monkeypatch.setattr(pilot, "read_page", lambda path, page: image)
+    monkeypatch.setattr(pilot, "additions_precision", lambda cfg, log: {})
+    out = pilot.calibrate_threshold(cfg, log=lambda m: None)
+    assert out["reviewer_labeled"]["n"] == 2 and out["unlabeled_detections"]["n"] == 1
+    assert out["identified"]
+    rule = pilot.AppearanceRule.from_config(cfg)
+    vis = pilot.measure_beads(image, np.array(centres), rule).visibility
+    assert vis[2] < out["visibility_threshold"] <= min(vis[0], vis[1]) + 1e-3  # 3 decimals
+    # The scoring video must never set the threshold (R18).
+    scoring = verified.full_frame_experiment(cfg)
+    monkeypatch.setattr(
+        verified, "crops", lambda cfg: [verified.Crop(crop.csv, scoring, (0, 0), (420, 360), 1)]
+    )
+    with pytest.raises(ExcludedVideoError, match="scoring video"):
+        pilot.calibrate_threshold(cfg, log=lambda m: None)
+
+
+def test_threshold_is_unidentified_when_nothing_was_skipped():
+    rng = np.random.default_rng(0)
+    pos = rng.uniform(22.0, 80.0, 500)
+    neg = rng.uniform(20.0, 80.0, 30)  # false detections, as visible as real beads
+    fit = threshold_from_visibilities(pos, neg, floor=1.5)
+    assert fit["identified"] is False and fit["visibility_threshold"] is None
+    assert fit["equally_good_range"][0] <= 1.5
+
+
+def test_groups_exclude_verified_and_test_videos(cfg):
+    experiments = group_experiments(cfg)
+    banned = experiment_splits(cfg)["test"] + cfg["verified"]["evaluation_experiments"]
+    for e in experiments["train"] + experiments["val"]:
+        assert not any(b in e or e in b for b in banned)
+    assert len(experiments["train"]) == 9
+    with pytest.raises(ExcludedVideoError, match="can't enter a pilot training group"):
+        check_group_inputs(
+            cfg, ["NaCl + 2um PS + Au Cit 100% Light Intensity Trial 1 Redo_1_frame_00000.png"]
+        )
+
+
+def test_write_group_keeps_every_image_once_with_unique_ids(cfg, tmp_path):
+    src = tmp_path / "a.png"
+    src.write_bytes(b"png")
+    exp = group_experiments(cfg)
+    real = f"{exp['train'][0]} video_frame_00000.png"
+    val = f"{exp['val'][0]} video_frame_00005.png"
+    syn = "synthetic-pilot_frame_00000.png"
+    entries = [
+        (src, real, [[0, 0, 40, 40]]),
+        (src, val, []),
+        (src, syn, [[10, 10, 40, 40], [100, 100, 40, 40]]),
+    ]
+    root = write_group(
+        cfg, "S", entries, {"train": exp["train"] + ["synthetic-pilot"], "val": exp["val"]}
+    )
+    coco = json.loads((root / "coco" / "annotations.json").read_text())
+    assert [im["file_name"] for im in coco["images"]] == [real, val, syn]
+    assert len({im["id"] for im in coco["images"]}) == 3
+    assert len({a["id"] for a in coco["annotations"]}) == 3
+    assert coco["categories"] == [{"id": 1, "name": "particle", "supercategory": "none"}]
+    assert (root / "yolo" / "train" / "labels" / f"{Path(syn).stem}.txt").read_text().count(
+        "\n"
+    ) == 2
+    assert (root / "yolo" / "valid" / "images" / val).is_symlink()
+    overrides = yaml.safe_load((root / "rf_detr_overrides.yaml").read_text())
+    assert "synthetic-pilot" in overrides["dataset"]["train_experiments"]
+    for seed in cfg["pilot"]["seeds"]:
+        full = yaml.safe_load((root / f"rf_detr_config_seed{seed}.yaml").read_text())
+        assert full["training"]["seed"] == seed
+        assert full["dataset"]["train_experiments"] == overrides["dataset"]["train_experiments"]
+        assert full["training"]["checkpoint_dir"].endswith(f"S/checkpoints/seed{seed}")
+        assert full["model"]["variant"]  # the rest of rf-detr/config.yaml is kept
+    # A rebuild without the synthetic frame leaves none of its files behind for YOLO.
+    root = write_group(cfg, "S", entries[:2], {"train": exp["train"], "val": exp["val"]})
+    assert not (root / "yolo" / "train" / "images" / syn).exists()
+    assert not (root / "yolo" / "train" / "labels" / f"{Path(syn).stem}.txt").exists()
+    assert not (root / "coco" / "images" / syn).exists()
+
+
+def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
+    cfg, tmp_path, monkeypatch
+):
+    from synthetic_data import pilot
+
+    splits = experiment_splits(cfg)
+    exp = group_experiments(cfg)
+    names = {
+        "train": f"pre {exp['train'][0]} x_frame_00010.png",
+        "val": f"pre {exp['val'][0]} x_frame_00020.png",
+        "test": f"pre {splits['test'][0]} x_frame_00030.png",
+        "verified": f"pre {cfg['verified']['evaluation_experiments'][0]} x_frame_00040.png",
+    }
+    coco = {
+        "images": [{"id": i + 1, "file_name": n} for i, n in enumerate(names.values())],
+        "annotations": [
+            {"id": i + 1, "image_id": i + 1, "bbox": [10.0, 10.0, 40, 40]} for i in range(4)
+        ],
+    }
+    real = tmp_path / "coco" / "annotations.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps(coco))
+    cfg["paths"]["coco_annotations"] = str(real)
+    cfg["output_dir"] = str(tmp_path / "out")
+    run = tmp_path / "out" / "synthetic" / "toy"
+    run.mkdir(parents=True)
+    syn = "synthetic-toy_frame_00000.png"
+    (run / "annotations.json").write_text(
+        json.dumps(
+            {
+                "images": [{"id": 1, "file_name": syn}],
+                "annotations": [
+                    {"id": k, "image_id": 1, "bbox": [k * 50.0, 0.0, 40, 40]} for k in (1, 2, 3)
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(
+        pilot,
+        "added_labels",
+        lambda cfg, coco, images, t, workers, log: {names["train"]: [(300.0, 300.0, 9.0)]},
+    )
+    monkeypatch.setattr(pilot, "write_overlays", lambda *a, **k: None)
+
+    counts = pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
+
+    assert counts == {
+        "R": 2,
+        "A": 2,
+        "L": 3,
+        "added": 1,
+        "images": 2,
+        "S": 6,
+        "synthetic_images": 1,
+    }
+    group = {}
+    for g in ("R", "A", "L", "S"):
+        group[g] = json.loads((pilot.pilot_dir(cfg) / g / "coco" / "annotations.json").read_text())
+        files = [im["file_name"] for im in group[g]["images"]]
+        assert names["test"] not in files and names["verified"] not in files
+    assert [im["file_name"] for im in group["S"]["images"]] == [
+        names["train"],
+        names["val"],
+        syn,
+    ]
+    for key in ("images", "annotations"):  # A differs only in its training config
+        assert group["A"][key] == group["R"][key]
+    a_cfg = yaml.safe_load((pilot.pilot_dir(cfg) / "A" / "rf_detr_overrides.yaml").read_text())
+    assert a_cfg["training"]["aug_config"] == cfg["pilot"]["augmentation"]
+
+
+def test_missed_beads_adds_only_unlabeled_visible_beads(cfg, monkeypatch):
+    from beads import bright, faint, frame
+
+    image = frame(
+        (300, 400), [bright((80.0, 80.0)), bright((250.0, 150.0)), faint((330.0, 240.0))], seed=2
+    )
+    monkeypatch.setattr("synthetic_data.pilot.png_to_page", lambda cfg, name: (Path("x"), 0))
+    monkeypatch.setattr("synthetic_data.pilot.read_page", lambda path, page: image)
+    lodestar = np.array([[81.0, 79.0]])  # first bead already labeled
+    added = missed_beads(cfg, "v_frame_00000.png", lodestar, threshold=3.0)
+    assert len(added) == 1
+    x, y, vis = added[0]
+    assert abs(x - 250) < 11 and abs(y - 150) < 11 and vis >= 3.0
+
+
+class _InProcessPool:
+    """ProcessPoolExecutor stand-in that runs the initializer and map in this process."""
+
+    def __init__(self, workers, mp_context=None, initializer=None, initargs=()):
+        if initializer:
+            initializer(*initargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def map(self, fn, items):
+        return [fn(item) for item in items]
+
+
+def test_added_labels_reuse_the_cache_only_for_identical_inputs(cfg, monkeypatch):
+    from synthetic_data import pilot
+
+    calls = []
+    monkeypatch.setattr(pilot, "ProcessPoolExecutor", _InProcessPool)
+    monkeypatch.setattr(
+        pilot, "missed_beads", lambda cfg, name, lodestar, t: calls.append(name) or [(1, 2, 9)]
+    )
+    coco = {"annotations": [{"image_id": 1, "bbox": [0, 0, 40, 40]}]}
+    images = [{"id": 1, "file_name": "a_frame_00001.png"}]
+    first = pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
+    again = pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
+    assert len(calls) == 1  # identical inputs: served from the cache
+    for result in (first, again):
+        assert [list(b) for b in result["a_frame_00001.png"]] == [[1, 2, 9]]
+    cfg["pilot"]["match_distance_diameters"] *= 2  # a different match radius: recomputed
+    pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
+    assert len(calls) == 2
+
+
+def test_verdict_needs_the_verified_set(cfg):
+    with pytest.raises(ValueError, match="human-verified"):
+        score_against_verified(cfg, pd.DataFrame(columns=["frame", "x", "y"]), "val-split")
+    assert EVALUATION_SET == "verified-100-redo"
+
+
+def _runs(values, rare=None):
+    rare = values if rare is None else rare
+    return [
+        {"f1": v, "rare_recall": r, "n_truth": {"bright": 100, "faint": 3, "dark": 2}}
+        for v, r in zip(values, rare)
+    ]
+
+
+def test_verdict_outcomes_on_f1():
+    out = verdict(
+        {
+            "A": _runs([0.40, 0.41, 0.42]),
+            "L": _runs([0.50, 0.51, 0.52]),
+            "S": _runs([0.70, 0.71, 0.72]),
+        }
+    )
+    assert out["outcome"].startswith("S > L, A") and out["rare_beads_scored"] == 5
+    assert verdict(
+        {
+            "A": _runs([0.40, 0.41, 0.42]),
+            "L": _runs([0.60, 0.62, 0.64]),
+            "S": _runs([0.61, 0.63, 0.65]),
+        }
+    )["outcome"].startswith("S = L > A")
+    assert verdict(
+        {"A": _runs([0.5, 0.6, 0.7]), "L": _runs([0.5, 0.6, 0.7]), "S": _runs([0.55, 0.65, 0.75])}
+    )["outcome"].startswith("S = L = A")
+    assert verdict(
+        {
+            "A": _runs([0.70, 0.71, 0.72]),
+            "L": _runs([0.70, 0.71, 0.72]),
+            "S": _runs([0.40, 0.41, 0.42]),
+        }
+    )["outcome"].startswith("S < L")
+    assert verdict(
+        {
+            "A": _runs([0.80, 0.81, 0.82]),
+            "L": _runs([0.40, 0.41, 0.42]),
+            "S": _runs([0.60, 0.61, 0.62]),
+        }
+    )["outcome"].startswith("S > L but A > S")
+    with pytest.raises(ValueError, match="missing"):
+        verdict({"A": _runs([0.1])})
+
+
+def test_one_seed_per_group_leaves_the_verdict_undetermined():
+    # No seed spread, so no gap can be judged, however large it looks.
+    out = verdict({"A": _runs([0.1]), "L": _runs([0.2]), "S": _runs([0.9])})
+    assert out["outcome"].startswith("undetermined")
+
+
+def test_verdict_reports_rare_recall_separately():
+    out = verdict(
+        {
+            "A": _runs([0.60, 0.61, 0.62], rare=[0.1, 0.12, 0.11]),
+            "L": _runs([0.60, 0.61, 0.62], rare=[0.1, 0.11, 0.12]),
+            "S": _runs([0.60, 0.61, 0.62], rare=[0.5, 0.52, 0.51]),
+        }
+    )
+    assert out["f1"]["outcome"].startswith("S = L = A")
+    assert out["rare_recall"]["outcome"].startswith("S > L, A")
