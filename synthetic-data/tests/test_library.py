@@ -1,0 +1,144 @@
+import copy
+import dataclasses
+
+import numpy as np
+import pytest
+
+from synthetic_data.config import ConfigError, load_config
+from synthetic_data.library import (
+    Library,
+    LibrarySpec,
+    build,
+    disk_weight,
+    radial_profile_of,
+    spot_shift_sweep,
+    tilt_grid,
+)
+
+from conftest import SMALL  # noqa: E402
+
+BRIGHT_DEPTH = 1.0  # bright-centred at this condenser NA (exploratory sweep)
+
+
+@pytest.fixture
+def small(small_library):
+    return small_library
+
+
+def _index(values, value):
+    return int(np.argmin(np.abs(np.asarray(values) - value)))
+
+
+def test_config_spec_matches_the_measured_optics():
+    spec = LibrarySpec.from_config(load_config())
+    assert spec.pixel_um == 0.045
+    assert spec.collection_na == pytest.approx(0.98 * 1.33)
+    assert spec.depths_um[0] == -2.5 and spec.depths_um[-1] == pytest.approx(3.0)
+    assert spec.crop_px % 2 == 1
+
+
+def test_offsets_must_lie_on_the_direction_grid():
+    cfg = load_config()
+    cfg["library"]["offsets_na"] = [0.0, 0.07]
+    with pytest.raises(ConfigError, match="multiple of tilt_spacing_na"):
+        LibrarySpec.from_config(cfg)
+
+
+def test_disk_weight_ramps_across_the_edge():
+    d = np.array([0.0, 0.675, 0.7, 0.725, 0.8])
+    np.testing.assert_allclose(disk_weight(d, 0.7, 0.05), [1.0, 1.0, 0.5, 0.0, 0.0])
+    np.testing.assert_allclose(disk_weight(d, 0.0, 0.05), [1.0, 0, 0, 0, 0])
+
+
+def test_direction_grid_contains_each_offset_centre():
+    grid = tilt_grid(SMALL)
+    for o in SMALL.offsets_na:
+        assert np.min(np.hypot(grid[:, 0] - o, grid[:, 1])) < 1e-9
+
+
+def test_on_axis_illumination_gives_round_beads(small):
+    # Rotating by 90 degrees compares the image with itself pixel for pixel, so the check
+    # isn't polluted by radial binning on the steep core.
+    for i in range(len(SMALL.depths_um)):
+        image = small.images[i, 0, 0].astype(float)
+        contrast = np.abs(image - 1).mean()
+        assert np.abs(image - np.rot90(image)).mean() < 0.01 * contrast
+        np.testing.assert_allclose(image, image[:, ::-1], atol=1e-6)
+
+
+def test_off_axis_illumination_moves_the_spot_toward_plus_x(small):
+    # At a depth with a centred bright spot, any off-axis tilt along +x moves it toward +x.
+    # The shift is not monotonic in offset or depth (ring-like maxima near focus make the
+    # "spot" ill-defined, as for real beads); composition maps px to NA through this sweep.
+    shift = small.spot_shift_px[_index(SMALL.depths_um, BRIGHT_DEPTH), 0]
+    assert abs(shift[0]) < 0.5
+    assert shift[1] > 1.0 and shift[2] > 1.0
+
+
+def test_bright_depth_has_core_and_one_trough(small):
+    profile = radial_profile_of(small.lookup(BRIGHT_DEPTH, 0.7, 0.0)) - 1
+    core = profile[0]
+    assert core > 0.3
+    trough = int(np.argmin(profile))
+    assert profile[trough] < 0
+    # No second bright ring beyond the trough above 5% of the core's excess.
+    assert profile[trough:].max() < 0.05 * core + 1e-9 or profile[trough:].max() < 0.05
+
+
+def test_depth_sweep_spans_bright_and_dark_centres(small):
+    c = SMALL.crop_px // 2
+    centres = small.images[:, 0, 0, c, c] - 1
+    assert centres.max() > 0.3 and centres.min() < -0.1
+
+
+def test_lookup_interpolates_linearly_in_depth(small):
+    a, b = small.lookup(0.5, 0.7, 0.1), small.lookup(1.0, 0.7, 0.1)
+    np.testing.assert_allclose(small.lookup(0.75, 0.7, 0.1), 0.5 * (a + b), rtol=1e-6)
+
+
+def test_lookup_outside_depth_range_raises(small):
+    with pytest.raises(ValueError, match="outside the library range"):
+        small.lookup(1.6, 0.7, 0.0)
+    with pytest.raises(ValueError, match="illumination offset"):
+        small.lookup(0.0, 0.7, 0.5)
+
+
+def test_save_load_round_trip_and_mismatch(small, tmp_path):
+    path = tmp_path / "lib.npz"
+    small.save(path)
+    loaded = Library.load(path, expected=SMALL)
+    np.testing.assert_array_equal(loaded.images, small.images)
+    np.testing.assert_array_equal(loaded.spot_shift_px, small.spot_shift_px)
+    other = dataclasses.replace(SMALL, pixel_um=0.108)
+    with pytest.raises(ConfigError, match="pixel_um"):
+        Library.load(path, expected=other)
+    other = dataclasses.replace(SMALL, bead_radius_um=2.5)
+    with pytest.raises(ConfigError, match="bead_radius_um"):
+        Library.load(path, expected=other)
+
+
+def test_canvas_padding_keeps_truncation_under_two_percent():
+    spec = dataclasses.replace(
+        SMALL,
+        depths_um=(-2.5, 0.0, 2.5),
+        condenser_nas=(0.8,),
+        offsets_na=(0.0,),
+        tilt_spacing_na=0.4,
+        crop_px=177,
+        canvas_px=768,
+    )
+    base = build(spec)
+    doubled = build(dataclasses.replace(spec, canvas_px=1536))
+    rms = np.sqrt(((base - doubled) ** 2).mean(axis=(-1, -2)))
+    contrast = np.sqrt(((doubled - 1) ** 2).mean(axis=(-1, -2)))
+    assert np.all(rms / contrast < 0.02)
+
+
+def test_blur_softens_edges_and_keeps_background(small):
+    blurred = small.blurred(5.0)
+    original = small.lookup(BRIGHT_DEPTH, 0.7, 0.0)
+    soft = blurred.lookup(BRIGHT_DEPTH, 0.7, 0.0)
+    assert np.abs(np.diff(soft, axis=1)).max() < 0.5 * np.abs(np.diff(original, axis=1)).max()
+    assert soft[0, 0] == pytest.approx(1.0, abs=1e-3)  # far field stays at background
+    assert blurred.spot_shift_px.shape == small.spot_shift_px.shape
+    assert small.blurred(0.0) is small

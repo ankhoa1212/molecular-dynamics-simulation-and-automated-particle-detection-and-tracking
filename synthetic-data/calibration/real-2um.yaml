@@ -1,0 +1,879 @@
+# Written by synthetic_data.cli; do not edit by hand.
+background_adu:
+  value:
+    p5: 1311.85
+    p25: 1479.0
+    p50: 1728.5
+    p75: 2015.5
+    p95: 2311.0
+  unit: ADU
+  method: median of pixels farther than 1.2 diameters from any bead, per frame; percentiles
+  sources: &id001
+  - 2um PS + Au Cit + NaCl 60% Light Intensity Trial 1_1_MMStack_Default.ome.tif pages [0, 33, 66, 99,
+    132, 165, 198, 231, 264, 298]
+  - NaCl + 2um PS + Au Cit 20% Light Intensity Trial 1 Redo_1_MMStack_Default.ome.tif pages [0, 33, 66,
+    99, 132, 165, 198, 231, 264, 298]
+  - NaCl + 2um PS + Au Cit 40% Light Intensity Trial 2 Redo_1_MMStack_Default.ome.tif pages [0, 33, 66,
+    99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 20% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 40% Light Intensity_1_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 40% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 60% Light Intensity_1_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 80% Light Intensity_5_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 100% Light Intensity_3_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 60% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 80% Light Intensity_6_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  date: '2026-11-25'
+local_background_adu:
+  value:
+    p5: 1271.3609
+    p25: 1436.7156
+    p50: 1705.7162
+    p75: 2012.6288
+    p95: 2228.6558
+  unit: ADU
+  method: median of the 3-diameter Gaussian local background, per frame; percentiles
+  sources: *id001
+  date: '2026-11-25'
+noise_sigma_adu:
+  value:
+    p5: 22.4861
+    p25: 23.9687
+    p50: 25.822
+    p75: 27.8605
+    p95: 30.1462
+  unit: ADU
+  method: Immerkaer Laplacian estimator with median absolute deviation, per frame
+  sources: *id001
+  date: '2026-11-25'
+noise_model:
+  value:
+    read_noise_adu: 13.043
+    gain_adu_per_count: 0.28873
+    levels_adu:
+      p5: 1311.85
+      p25: 1479.0
+      p50: 1728.5
+      p75: 2015.5
+      p95: 2311.0
+  unit: variance = read_noise^2 + gain x level (ADU)
+  method: least-squares line through per-frame (background level, noise variance)
+  sources: *id001
+  date: '2026-11-25'
+noise_lag1_autocorrelation:
+  value:
+    p5: -0.021
+    p25: 0.0158
+    p50: 0.1478
+    p75: 0.3027
+    p95: 0.5297
+  unit: ''
+  method: lag-1 autocorrelation of the difference of consecutive frames (3 px high-pass; white noise gives
+    about -0.02), in pixels bead-free in both
+  sources: *id001
+  date: '2026-11-25'
+saturated_fraction:
+  value:
+    p50: 0.0036
+    p95: 0.0739
+    p100: 0.0898
+  unit: ''
+  method: fraction of pixels at the 12-bit ceiling (>= 4095 ADU), per frame
+  sources: *id001
+  date: '2026-11-25'
+beads_per_frame:
+  value:
+    p5: 683.0
+    p25: 1162.0
+    p50: 1721.0
+    p75: 2212.5
+    p95: 2836.2
+  unit: beads
+  method: label-free detections (appearance.find_beads) per frame
+  sources: *id001
+  date: '2026-11-25'
+class_fractions:
+  value:
+    bright: 0.9819
+    faint: 0.0053
+    dark: 0.0128
+  unit: ''
+  method: appearance.classify on every detection
+  sources: *id001
+  date: '2026-11-25'
+centre_contrast:
+  value:
+    p1: -0.0645
+    p5: 0.0309
+    p25: 0.2809
+    p50: 0.7207
+    p75: 1.0671
+    p95: 1.5782
+    p99: 1.7572
+  unit: ''
+  method: mean (I - B) / B within R/3 of each detection
+  sources: *id001
+  date: '2026-11-25'
+visibility:
+  value:
+    p1: 4.4744
+    p5: 11.1612
+    p25: 26.7162
+    p50: 58.8679
+    p75: 78.93
+    p95: 109.644
+    p99: 119.1312
+  unit: noise sigmas
+  method: peak |I - B| within R after a 1 px blur, over noise sigma
+  sources: *id001
+  date: '2026-11-25'
+nearest_neighbour_diameters:
+  value:
+    p1: 0.8086
+    p5: 0.883
+    p25: 0.9824
+    p50: 1.0296
+    p75: 1.1087
+    p95: 1.3094
+  unit: bead diameters
+  method: nearest label-free detection, in units of the 44.4 px bead diameter
+  sources: *id001
+  date: '2026-11-25'
+isolated_radial_profile:
+  value:
+    bright:
+      n: 998
+      mean:
+      - 0.9566
+      - 0.9528
+      - 0.9451
+      - 0.9317
+      - 0.913
+      - 0.8874
+      - 0.8548
+      - 0.8141
+      - 0.7636
+      - 0.6997
+      - 0.6203
+      - 0.528
+      - 0.4284
+      - 0.326
+      - 0.2232
+      - 0.1249
+      - 0.0335
+      - -0.0474
+      - -0.1169
+      - -0.1733
+      - -0.217
+      - -0.2477
+      - -0.2665
+      - -0.2749
+      - -0.2742
+      - -0.2659
+      - -0.2522
+      - -0.2341
+      - -0.2134
+      - -0.1912
+      - -0.1689
+      - -0.1469
+      - -0.1261
+      - -0.1069
+      - -0.0891
+      - -0.0734
+      - -0.0593
+      - -0.0468
+      - -0.036
+      - -0.0264
+      - -0.0182
+      - -0.0111
+      - -0.005
+      - 0.0003
+      - 0.0046
+      - 0.008
+      - 0.011
+      - 0.0133
+      - 0.0152
+      - 0.0167
+      - 0.0176
+      - 0.0184
+      - 0.0188
+      - 0.019
+      - 0.019
+      - 0.0189
+      - 0.0186
+      - 0.0182
+      - 0.0177
+      - 0.0169
+      - 0.0162
+      - 0.0154
+      - 0.0146
+      - 0.0134
+      - 0.0122
+      - 0.0112
+      - 0.0099
+      p10:
+      - 0.053
+      - 0.0471
+      - 0.0457
+      - 0.0415
+      - 0.039
+      - 0.0346
+      - 0.0322
+      - 0.0303
+      - 0.0288
+      - 0.0282
+      - 0.0261
+      - 0.0232
+      - 0.0208
+      - 0.0163
+      - 0.0113
+      - -0.0362
+      - -0.1541
+      - -0.2613
+      - -0.3422
+      - -0.3997
+      - -0.432
+      - -0.4469
+      - -0.4469
+      - -0.4389
+      - -0.4178
+      - -0.4078
+      - -0.4192
+      - -0.4181
+      - -0.4085
+      - -0.3844
+      - -0.3515
+      - -0.317
+      - -0.2816
+      - -0.2479
+      - -0.217
+      - -0.1868
+      - -0.1608
+      - -0.1355
+      - -0.1155
+      - -0.0969
+      - -0.079
+      - -0.0664
+      - -0.0554
+      - -0.0455
+      - -0.0377
+      - -0.0342
+      - -0.0267
+      - -0.0222
+      - -0.0184
+      - -0.0157
+      - -0.0127
+      - -0.0104
+      - -0.0096
+      - -0.0081
+      - -0.0083
+      - -0.0076
+      - -0.0079
+      - -0.0068
+      - -0.0061
+      - -0.007
+      - -0.007
+      - -0.0088
+      - -0.01
+      - -0.0118
+      - -0.0132
+      - -0.0153
+      - -0.0173
+      p90:
+      - 1.6582
+      - 1.6479
+      - 1.6377
+      - 1.5952
+      - 1.5331
+      - 1.4468
+      - 1.3814
+      - 1.3148
+      - 1.1874
+      - 1.0904
+      - 0.9757
+      - 0.9082
+      - 0.8327
+      - 0.7175
+      - 0.5735
+      - 0.4238
+      - 0.2854
+      - 0.1645
+      - 0.0582
+      - 0.0201
+      - 0.0028
+      - -0.006
+      - -0.0217
+      - -0.0288
+      - -0.0335
+      - -0.0328
+      - -0.0304
+      - -0.0281
+      - -0.0263
+      - -0.0181
+      - -0.0152
+      - -0.0077
+      - -0.0011
+      - 0.0074
+      - 0.0127
+      - 0.0169
+      - 0.0223
+      - 0.0272
+      - 0.0311
+      - 0.0348
+      - 0.0353
+      - 0.0375
+      - 0.0405
+      - 0.0441
+      - 0.0448
+      - 0.047
+      - 0.0479
+      - 0.0489
+      - 0.0497
+      - 0.0501
+      - 0.0487
+      - 0.0487
+      - 0.05
+      - 0.0487
+      - 0.0489
+      - 0.0475
+      - 0.0466
+      - 0.046
+      - 0.0435
+      - 0.044
+      - 0.042
+      - 0.0393
+      - 0.0384
+      - 0.0377
+      - 0.0354
+      - 0.0337
+      - 0.0321
+    faint:
+      n: 83
+      mean:
+      - 0.0054
+      - 0.0057
+      - 0.0056
+      - 0.005
+      - 0.0046
+      - 0.0039
+      - 0.0029
+      - 0.0026
+      - 0.0019
+      - 0.0018
+      - 0.0014
+      - 0.0013
+      - 0.0013
+      - 0.0006
+      - 0.0004
+      - 0.0001
+      - 0.0002
+      - -0.0002
+      - -0.0002
+      - -0.0003
+      - -0.0004
+      - -0.0006
+      - -0.0006
+      - -0.0006
+      - -0.0005
+      - -0.0005
+      - -0.0003
+      - -0.0001
+      - 0.0001
+      - 0.0002
+      - 0.0005
+      - 0.0008
+      - 0.0007
+      - 0.001
+      - 0.0011
+      - 0.0015
+      - 0.0016
+      - 0.0021
+      - 0.0024
+      - 0.0027
+      - 0.0029
+      - 0.003
+      - 0.0035
+      - 0.0034
+      - 0.0037
+      - 0.0042
+      - 0.0042
+      - 0.0045
+      - 0.0046
+      - 0.0045
+      - 0.0049
+      - 0.0049
+      - 0.0049
+      - 0.0049
+      - 0.0049
+      - 0.0048
+      - 0.0048
+      - 0.0046
+      - 0.0046
+      - 0.0043
+      - 0.0045
+      - 0.0042
+      - 0.0037
+      - 0.0039
+      - 0.0034
+      - 0.0032
+      - 0.0028
+      p10:
+      - -0.0279
+      - -0.0265
+      - -0.0258
+      - -0.0281
+      - -0.0246
+      - -0.0216
+      - -0.0242
+      - -0.0225
+      - -0.024
+      - -0.0247
+      - -0.0255
+      - -0.0258
+      - -0.0288
+      - -0.0293
+      - -0.0278
+      - -0.0307
+      - -0.0289
+      - -0.0281
+      - -0.0299
+      - -0.0289
+      - -0.0263
+      - -0.0285
+      - -0.0279
+      - -0.0277
+      - -0.0259
+      - -0.0258
+      - -0.026
+      - -0.0249
+      - -0.0254
+      - -0.0236
+      - -0.0243
+      - -0.0233
+      - -0.0249
+      - -0.0243
+      - -0.0238
+      - -0.0217
+      - -0.0226
+      - -0.0231
+      - -0.0221
+      - -0.0233
+      - -0.0216
+      - -0.0204
+      - -0.0212
+      - -0.0203
+      - -0.0172
+      - -0.0158
+      - -0.0156
+      - -0.0141
+      - -0.012
+      - -0.0119
+      - -0.0105
+      - -0.0103
+      - -0.0098
+      - -0.01
+      - -0.0114
+      - -0.0114
+      - -0.012
+      - -0.0113
+      - -0.0126
+      - -0.0134
+      - -0.0146
+      - -0.0156
+      - -0.0152
+      - -0.0148
+      - -0.014
+      - -0.0159
+      - -0.0173
+      p90:
+      - 0.0349
+      - 0.0325
+      - 0.0297
+      - 0.0278
+      - 0.0266
+      - 0.0243
+      - 0.0245
+      - 0.0234
+      - 0.0225
+      - 0.022
+      - 0.0221
+      - 0.0231
+      - 0.0209
+      - 0.0214
+      - 0.0196
+      - 0.0205
+      - 0.0208
+      - 0.0205
+      - 0.0208
+      - 0.0204
+      - 0.0198
+      - 0.019
+      - 0.0192
+      - 0.0201
+      - 0.0202
+      - 0.0206
+      - 0.0199
+      - 0.0196
+      - 0.0199
+      - 0.0191
+      - 0.0198
+      - 0.02
+      - 0.0204
+      - 0.0199
+      - 0.0202
+      - 0.0192
+      - 0.0193
+      - 0.0199
+      - 0.0196
+      - 0.0198
+      - 0.0192
+      - 0.0194
+      - 0.0197
+      - 0.0192
+      - 0.0192
+      - 0.0194
+      - 0.0202
+      - 0.0191
+      - 0.0188
+      - 0.0189
+      - 0.0189
+      - 0.0191
+      - 0.0191
+      - 0.0181
+      - 0.0182
+      - 0.0176
+      - 0.0176
+      - 0.0175
+      - 0.0175
+      - 0.0173
+      - 0.0175
+      - 0.0173
+      - 0.0172
+      - 0.0173
+      - 0.0171
+      - 0.0184
+      - 0.0174
+    dark:
+      n: 258
+      mean:
+      - -0.2222
+      - -0.2207
+      - -0.215
+      - -0.2096
+      - -0.2014
+      - -0.1908
+      - -0.1796
+      - -0.1668
+      - -0.1535
+      - -0.1393
+      - -0.1254
+      - -0.1112
+      - -0.0975
+      - -0.085
+      - -0.0729
+      - -0.0622
+      - -0.0523
+      - -0.0437
+      - -0.0364
+      - -0.0297
+      - -0.0242
+      - -0.02
+      - -0.016
+      - -0.0129
+      - -0.0101
+      - -0.008
+      - -0.0062
+      - -0.0046
+      - -0.0034
+      - -0.0025
+      - -0.0015
+      - -0.0009
+      - 0.0
+      - 0.0005
+      - 0.001
+      - 0.0016
+      - 0.002
+      - 0.0022
+      - 0.0026
+      - 0.0029
+      - 0.0032
+      - 0.0036
+      - 0.0037
+      - 0.004
+      - 0.0041
+      - 0.0045
+      - 0.0047
+      - 0.0046
+      - 0.005
+      - 0.005
+      - 0.0054
+      - 0.0054
+      - 0.0054
+      - 0.0057
+      - 0.0058
+      - 0.0058
+      - 0.0059
+      - 0.0058
+      - 0.0057
+      - 0.0056
+      - 0.0053
+      - 0.005
+      - 0.0047
+      - 0.0044
+      - 0.004
+      - 0.0034
+      - 0.0029
+      p10:
+      - -0.489
+      - -0.4798
+      - -0.4625
+      - -0.4353
+      - -0.4155
+      - -0.395
+      - -0.3626
+      - -0.3341
+      - -0.3085
+      - -0.2783
+      - -0.2545
+      - -0.2193
+      - -0.2001
+      - -0.184
+      - -0.1606
+      - -0.1352
+      - -0.1185
+      - -0.1003
+      - -0.0927
+      - -0.0828
+      - -0.0777
+      - -0.0699
+      - -0.0633
+      - -0.0608
+      - -0.0532
+      - -0.0487
+      - -0.0463
+      - -0.0464
+      - -0.0432
+      - -0.0419
+      - -0.0385
+      - -0.0386
+      - -0.0373
+      - -0.0372
+      - -0.036
+      - -0.0347
+      - -0.0312
+      - -0.0306
+      - -0.0296
+      - -0.0298
+      - -0.0275
+      - -0.0271
+      - -0.0269
+      - -0.0242
+      - -0.0234
+      - -0.0207
+      - -0.0197
+      - -0.021
+      - -0.0186
+      - -0.018
+      - -0.0161
+      - -0.016
+      - -0.0171
+      - -0.0153
+      - -0.0156
+      - -0.0164
+      - -0.0152
+      - -0.016
+      - -0.0152
+      - -0.0153
+      - -0.0168
+      - -0.0162
+      - -0.016
+      - -0.0154
+      - -0.0153
+      - -0.0181
+      - -0.0189
+      p90:
+      - -0.0572
+      - -0.055
+      - -0.0553
+      - -0.056
+      - -0.0529
+      - -0.0517
+      - -0.0504
+      - -0.047
+      - -0.0444
+      - -0.0425
+      - -0.0377
+      - -0.0362
+      - -0.0289
+      - -0.0231
+      - -0.0181
+      - -0.0115
+      - -0.0041
+      - 0.0012
+      - 0.0089
+      - 0.0154
+      - 0.0176
+      - 0.0215
+      - 0.0243
+      - 0.0252
+      - 0.0268
+      - 0.0274
+      - 0.0272
+      - 0.0281
+      - 0.0277
+      - 0.0275
+      - 0.027
+      - 0.0264
+      - 0.0264
+      - 0.0265
+      - 0.0268
+      - 0.0256
+      - 0.0257
+      - 0.0249
+      - 0.026
+      - 0.0259
+      - 0.0258
+      - 0.0261
+      - 0.0257
+      - 0.0252
+      - 0.0252
+      - 0.0255
+      - 0.0253
+      - 0.0249
+      - 0.0245
+      - 0.0241
+      - 0.0248
+      - 0.0256
+      - 0.0244
+      - 0.025
+      - 0.0252
+      - 0.0257
+      - 0.0251
+      - 0.0241
+      - 0.0248
+      - 0.0241
+      - 0.0237
+      - 0.0229
+      - 0.0232
+      - 0.0222
+      - 0.0217
+      - 0.0209
+      - 0.0209
+  unit: contrast (I - B) / B per 1 px radius bin
+  method: azimuthal mean around beads with no neighbour within 2 diameters, by class
+  sources: *id001
+  date: '2026-11-25'
+spot_offset:
+  value:
+    bright:
+      n: 578
+      magnitude_px:
+        p10: 0.6034
+        p25: 0.9037
+        p50: 1.5307
+        p75: 2.9379
+        p90: 4.8632
+      direction_deg: 122.3
+      direction_consistency: 0.282
+    faint:
+      n: 4
+      magnitude_px:
+        p10: 6.0547
+        p25: 9.5536
+        p50: 11.6847
+        p75: 12.2108
+        p90: 12.8207
+      direction_deg: -43.1
+      direction_consistency: 0.499
+    dark:
+      n: 129
+      magnitude_px:
+        p10: 14.0937
+        p25: 17.1334
+        p50: 23.1168
+        p75: 31.7194
+        p90: 69.8329
+      direction_deg: 26.8
+      direction_consistency: 0.264
+  unit: px (x right, y down)
+  method: 'isolated beads: smoothed-maximum spot minus dark-ring centroid, by class'
+  sources: *id001
+  date: '2026-11-25'
+frame_displacement_px:
+  value:
+    p5: 2.0558
+    p25: 5.1692
+    p50: 8.5627
+    p75: 12.7319
+    p95: 21.1258
+  unit: px per frame
+  method: isolated beads matched as mutual nearest neighbours in the next frame (< 0.6 diameter)
+  sources: *id001
+  date: '2026-11-25'
+motion_blur:
+  value:
+    elongation:
+      p25: 1.0278
+      p50: 1.0483
+      p75: 1.0885
+      p95: 1.2411
+    correlation_with_displacement: 0.296
+    n: 1044
+  unit: major/minor axis ratio
+  method: '|I - B| second moments of isolated beads vs their next-frame displacement'
+  sources: *id001
+  date: '2026-11-25'
+_rule:
+  bead_radius_px: 22.222
+  background_sigma_diameters: 3.0
+  centre_contrast_threshold: 0.02
+  faint_visibility: 3.0
+  min_visibility: 2.0
+visibility_threshold:
+  visibility_threshold: null
+  identified: false
+  f1: 0.9699
+  equally_good_range:
+  - 0.0
+  - 21.103
+  group_l_additions:
+    added: 429
+    real: 302
+    precision: 0.704
+    by_class:
+      bright:
+        added: 418
+        real: 298
+      faint:
+        added: 0
+        real: 0
+      dark:
+        added: 11
+        real: 4
+    verified_beads: 6352
+    verified_beads_lodestar_missed: 691
+    method: detections >= labels.visibility_threshold with no LodeSTAR box within the match radius, checked
+      against verified crop beads, in crop frames LodeSTAR labeled
+  reviewer_labeled:
+    n: 6352
+    visibility:
+      p1: 22.563
+      p5: 28.075
+      p25: 40.558
+      p50: 56.226
+  unlabeled_detections:
+    n: 394
+  method: F1-optimal visibility cut between verified crop beads and unmatched detections
+  sources:
+  - 'lower 80 percent data: 2um PS + Au Cit + NaCl 80% Light Intensity Trial_1_MMStack_Default.ome.tif
+    frames 0-290'
+  - 'top middle 80 percent data: 2um PS + Au Cit + NaCl 80% Light Intensity Trial_1_MMStack_Default.ome.tif
+    frames 0-290'
