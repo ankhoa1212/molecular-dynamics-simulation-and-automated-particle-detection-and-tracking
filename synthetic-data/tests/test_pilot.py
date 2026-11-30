@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -394,6 +395,57 @@ def test_verdict_outcomes_on_f1():
     )["outcome"].startswith("S > L but A > S")
     with pytest.raises(ValueError, match="missing"):
         verdict({"A": _runs([0.1])})
+
+
+def test_clean_orderings_never_read_as_mixed():
+    # A beats both, S ties L: augmentation helps, synthetic frames add nothing.
+    assert verdict(
+        {
+            "A": _runs([0.80, 0.81, 0.82]),
+            "L": _runs([0.60, 0.61, 0.62]),
+            "S": _runs([0.60, 0.61, 0.62]),
+        }
+    )["outcome"].startswith("A > S = L")
+    # S beats L and ties A: synthetic frames help over label fixes, as much as augmentation.
+    assert verdict(
+        {
+            "A": _runs([0.70, 0.71, 0.72]),
+            "L": _runs([0.50, 0.51, 0.52]),
+            "S": _runs([0.70, 0.71, 0.72]),
+        }
+    )["outcome"].startswith("S > L, S = A")
+
+
+def test_prediction_files_take_only_group_seed_csvs(tmp_path):
+    from synthetic_data.pilot import prediction_files
+
+    for name in ("R_seed1.csv", "S_seed12.csv", "notes.txt"):
+        (tmp_path / name).write_text("frame,x,y\n")
+    assert [(g, k, p.name) for g, k, p in prediction_files(tmp_path)] == [
+        ("R", 1, "R_seed1.csv"),
+        ("S", 12, "S_seed12.csv"),
+    ]
+    for stray in ("S_seed1_old.csv", "X_seed1.csv", "tracks.csv"):
+        (tmp_path / stray).write_text("frame,x,y\n")
+        with pytest.raises(ConfigError, match=re.escape(stray)):
+            prediction_files(tmp_path)
+        (tmp_path / stray).unlink()
+    with pytest.raises(ConfigError, match="no <group>_seed<k>.csv"):
+        prediction_files(tmp_path / "missing")
+    # An upper-case extension is read, not skipped; seeds sort numerically.
+    (tmp_path / "S_seed2.CSV").write_text("frame,x,y\n")
+    assert [(g, k) for g, k, _ in prediction_files(tmp_path)] == [("R", 1), ("S", 2), ("S", 12)]
+    # A zero-padded copy of a seed is refused, not scored twice.
+    (tmp_path / "S_seed01.csv").write_text("frame,x,y\n")
+    (tmp_path / "S_seed1.csv").write_text("frame,x,y\n")
+    with pytest.raises(ConfigError, match="both group S seed 1"):
+        prediction_files(tmp_path)
+
+
+def test_a_group_without_seed_spread_leaves_the_verdict_undetermined():
+    # A has seeds, but L and S one each: S = L would be a tie nobody measured.
+    out = verdict({"A": _runs([0.80, 0.81, 0.82]), "L": _runs([0.40]), "S": _runs([0.90])})
+    assert out["outcome"].startswith("undetermined")
 
 
 def test_one_seed_per_group_leaves_the_verdict_undetermined():

@@ -97,3 +97,10 @@ def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, mon
     assert "verdict" not in report and report["runs"]["A"][0]["f1"] == 0.5
     assert "no verdict" in out.err
     assert json.loads((tmp_path / "pilot" / "verdict.json").read_text()) == report
+
+
+def test_pilot_score_refuses_a_backup_file_instead_of_counting_it_as_a_seed(tmp_path, capsys):
+    (tmp_path / "S_seed1.csv").write_text("frame,x,y\n")
+    (tmp_path / "S_seed1_old.csv").write_text("frame,x,y\n")
+    assert main(["pilot-score", "--predictions", str(tmp_path)]) == 2
+    assert "S_seed1_old.csv" in capsys.readouterr().err

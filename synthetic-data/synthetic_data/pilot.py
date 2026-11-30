@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import multiprocessing as mp
 import os
+import re
 import shutil
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
@@ -50,6 +51,7 @@ from synthetic_data.realdata import (
 from synthetic_data import verified
 
 GROUPS = ("R", "A", "L", "S")
+PREDICTION_FILE = re.compile(rf"^({'|'.join(map(re.escape, GROUPS))})_seed(\d+)\.csv$", re.I)
 CLASSES = (BRIGHT, FAINT, DARK)
 EVALUATION_SET = "verified-100-redo"
 
@@ -665,12 +667,21 @@ def _outcome(stats: dict[str, tuple[float, float]]) -> str:
     def ties(a: str, b: str) -> bool:
         return not beats(a, b) and not beats(b, a)
 
-    if not any(np.isfinite(stats[g][1]) for g in ("S", "L", "A")):
-        return "undetermined: gaps count only beyond seed spread; train at least two seeds"
+    if not all(np.isfinite(stats[g][1]) for g in ("S", "L", "A")):
+        # Every outcome compares all three groups, and a group without a seed spread would
+        # make any tie with it vacuous.
+        return (
+            "undetermined: gaps count only beyond seed spread; train at least two seeds of "
+            "A, L and S"
+        )
     if beats("S", "L") and beats("S", "A"):
         return "S > L, A: synthetic frames add more than label fixes; continue (#65, #69)"
     if beats("S", "L") and beats("A", "S"):
         return "S > L but A > S: synthetic frames help over label fixes; augmentation more"
+    if beats("S", "L") and ties("S", "A"):
+        return "S > L, S = A: synthetic frames help over label fixes, as much as augmentation"
+    if ties("S", "L") and beats("A", "L") and beats("A", "S"):
+        return "A > S = L: augmentation helps; synthetic frames add nothing over label fixes"
     if ties("S", "L") and beats("L", "A"):
         return "S = L > A: the gain comes from fixing labels; prioritize label correction"
     if beats("L", "S"):
@@ -678,6 +689,41 @@ def _outcome(stats: dict[str, tuple[float, float]]) -> str:
     if ties("S", "L") and ties("L", "A") and ties("S", "A"):
         return "S = L = A: nothing helped beyond seed spread"
     return "mixed: see per-group numbers"
+
+
+def prediction_files(directory: Path) -> list[tuple[str, int, Path]]:
+    """``(group, seed, path)`` for each ``<group>_seed<k>.csv`` in ``directory``, by group
+    and seed.
+
+    Any other CSV (any case of ``.csv``) is refused, not skipped or guessed at, and so is a
+    second file for one group and seed: a kept backup such as ``S_seed1_old.csv`` or a copy
+    such as ``S_seed01.csv`` would otherwise count as another seed and shrink the seed
+    spread the verdict judges gaps by.
+    """
+    directory = Path(directory)
+    csvs = (
+        sorted(p for p in directory.iterdir() if p.suffix.lower() == ".csv")
+        if directory.is_dir()
+        else []
+    )
+    if not csvs:
+        raise ConfigError(f"no <group>_seed<k>.csv prediction files in {directory}")
+    other = [p.name for p in csvs if not PREDICTION_FILE.match(p.name)]
+    if other:
+        raise ConfigError(
+            f"{directory} holds CSVs that aren't <group>_seed<k>.csv for a group in "
+            f"{', '.join(GROUPS)}: {', '.join(other)}; move or rename them"
+        )
+    found: dict[tuple[str, int], Path] = {}
+    for p in csvs:
+        m = PREDICTION_FILE.match(p.name)
+        key = (m.group(1).upper(), int(m.group(2)))
+        if key in found:
+            raise ConfigError(
+                f"{found[key].name} and {p.name} are both group {key[0]} seed {key[1]}; " "keep one"
+            )
+        found[key] = p
+    return [(g, k, p) for (g, k), p in sorted(found.items(), key=lambda kv: (kv[0][0], kv[0][1]))]
 
 
 def verdict(results: dict[str, list[dict]]) -> dict:

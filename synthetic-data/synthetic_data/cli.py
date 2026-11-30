@@ -105,17 +105,19 @@ def _cmd_pilot_build(args: argparse.Namespace) -> int:
 def _cmd_pilot_score(args: argparse.Namespace) -> int:
     import pandas as pd
 
-    from synthetic_data.pilot import EVALUATION_SET, pilot_dir, score_against_verified, verdict
+    from synthetic_data.pilot import (
+        EVALUATION_SET,
+        pilot_dir,
+        prediction_files,
+        score_against_verified,
+        verdict,
+    )
 
     cfg = load_config(args.config)
-    files = sorted(Path(args.predictions).glob("*_seed*.csv"))
-    if not files:
-        raise ConfigError(f"no <group>_seed<k>.csv prediction files in {args.predictions}")
     results: dict[str, list[dict]] = {}
-    for csv in files:
-        group = csv.stem.split("_seed")[0]
+    for group, seed, csv in prediction_files(Path(args.predictions)):
         scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET)
-        results.setdefault(group, []).append({"file": csv.name, **scored})
+        results.setdefault(group, []).append({"file": csv.name, "seed": seed, **scored})
     report = {"runs": results}
     if all(g in results for g in ("A", "L", "S")):
         report["verdict"] = verdict(results)
