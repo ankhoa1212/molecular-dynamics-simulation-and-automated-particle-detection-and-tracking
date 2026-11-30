@@ -222,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     generate.set_defaults(func=_cmd_generate)
 
     sub.add_parser(
-        "pilot-calibrate", help="set the visibility threshold from the verified 80% crops"
+        "pilot-calibrate", help="set the visibility threshold from the verified 80%% crops"
     ).set_defaults(func=_cmd_pilot_calibrate)
     pbuild = sub.add_parser("pilot-build", help="write pilot groups R, A, L, S")
     pbuild.add_argument("--workers", type=int, default=1)

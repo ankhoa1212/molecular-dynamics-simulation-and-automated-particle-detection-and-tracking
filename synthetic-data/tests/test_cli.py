@@ -48,3 +48,12 @@ def test_input_errors_exit_2_with_one_line_instead_of_a_traceback(tmp_path, caps
 def test_pilot_score_refuses_an_empty_predictions_directory(tmp_path, capsys):
     assert main(["pilot-score", "--predictions", str(tmp_path)]) == 2
     assert "prediction files" in capsys.readouterr().err
+
+
+def test_every_help_text_formats():
+    # A bare "%" in a help string breaks --help (and, on Python 3.14+, building the parser).
+    parser = build_parser()
+    parser.format_help()
+    subparsers = next(a for a in parser._actions if a.choices and isinstance(a.choices, dict))
+    for name, sub in subparsers.choices.items():
+        assert sub.format_help(), name
