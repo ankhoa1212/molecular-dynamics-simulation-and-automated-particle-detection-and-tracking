@@ -90,7 +90,7 @@ def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, mon
     preds = tmp_path / "preds"
     preds.mkdir()
     (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
-    monkeypatch.setattr(pilot, "score_against_verified", lambda cfg, df, name: {"f1": 0.5})
+    monkeypatch.setattr(pilot, "score_against_verified", lambda cfg, df, name, log: {"f1": 0.5})
     assert main(["--config", str(path), "pilot-score", "--predictions", str(preds)]) == 0
     out = capsys.readouterr()
     report = json.loads(out.out)  # stdout is pure JSON
@@ -104,3 +104,44 @@ def test_pilot_score_refuses_a_backup_file_instead_of_counting_it_as_a_seed(tmp_
     (tmp_path / "S_seed1_old.csv").write_text("frame,x,y\n")
     assert main(["pilot-score", "--predictions", str(tmp_path)]) == 2
     assert "S_seed1_old.csv" in capsys.readouterr().err
+
+
+def _config_at(tmp_path):
+    config = yaml.safe_load(DEFAULT_CONFIG.read_text())
+    config["pilot"]["output_dir"] = str(tmp_path / "pilot")
+    config["measure"]["calibration_file"] = str(tmp_path / "calibration.yaml")
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+def test_json_commands_keep_progress_off_stdout(tmp_path, monkeypatch, capsys):
+    # Progress from the library calls (e.g. verified_truth classifying frames on a cold
+    # cache) must go to stderr, or the JSON on stdout doesn't parse.
+    from synthetic_data import pilot
+
+    def chatty(result):
+        def call(*args, log=print, **kwargs):
+            log("  progress line")
+            return result
+
+        return call
+
+    config = _config_at(tmp_path)
+    preds = tmp_path / "preds"
+    preds.mkdir()
+    (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
+    monkeypatch.setattr(pilot, "score_against_verified", chatty({"f1": 0.5}))
+    monkeypatch.setattr(
+        pilot, "calibrate_threshold", chatty({"identified": False, "equally_good_range": [1, 2]})
+    )
+    monkeypatch.setattr(pilot, "build_groups", chatty({"R": 1}))
+    for argv in (
+        ["pilot-score", "--predictions", str(preds)],
+        ["pilot-calibrate"],
+        ["pilot-build"],
+    ):
+        assert main(["--config", str(config), *argv]) == 0, argv
+        out = capsys.readouterr()
+        json.loads(out.out)  # stdout is JSON only
+        assert "progress line" in out.err, argv

@@ -71,12 +71,17 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _progress(message: str) -> None:
+    """Progress from library calls: stderr, so a command's stdout stays JSON only."""
+    print(message, file=sys.stderr)
+
+
 def _cmd_pilot_calibrate(args: argparse.Namespace) -> int:
     from synthetic_data.measure import update_calibration
     from synthetic_data.pilot import calibrate_threshold
 
     cfg = load_config(args.config)
-    result = calibrate_threshold(cfg)
+    result = calibrate_threshold(cfg, log=_progress)
     path = resolve_path(cfg, "measure.calibration_file")
     update_calibration(path, "visibility_threshold", result)
     print(json.dumps(result, indent=2))  # stdout holds only JSON; notes go to stderr
@@ -97,7 +102,7 @@ def _cmd_pilot_build(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     threshold = cfg["labels"]["visibility_threshold"]
     run = None if args.no_synthetic else cfg["pilot"]["synthetic_run"]
-    counts = build_groups(cfg, threshold, run, workers=args.workers)
+    counts = build_groups(cfg, threshold, run, workers=args.workers, log=_progress)
     print(json.dumps(counts, indent=2))
     return 0
 
@@ -116,7 +121,7 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     results: dict[str, list[dict]] = {}
     for group, seed, csv in prediction_files(Path(args.predictions)):
-        scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET)
+        scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET, log=_progress)
         results.setdefault(group, []).append({"file": csv.name, "seed": seed, **scored})
     report = {"runs": results}
     if all(g in results for g in ("A", "L", "S")):
