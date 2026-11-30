@@ -72,17 +72,13 @@ def _cmd_generate(args: argparse.Namespace) -> int:
 
 
 def _cmd_pilot_calibrate(args: argparse.Namespace) -> int:
-    import yaml
-
+    from synthetic_data.measure import update_calibration
     from synthetic_data.pilot import calibrate_threshold
 
     cfg = load_config(args.config)
     result = calibrate_threshold(cfg)
     path = resolve_path(cfg, "measure.calibration_file")
-    record = yaml.safe_load(path.read_text()) if path.exists() else {}
-    record["visibility_threshold"] = result
-    header = "# Written by synthetic_data.cli; do not edit by hand.\n"
-    atomic_write_text(path, header + yaml.safe_dump(record, sort_keys=False, width=100))
+    update_calibration(path, "visibility_threshold", result)
     print(json.dumps(result, indent=2))  # stdout holds only JSON; notes go to stderr
     if result["identified"]:
         print(f"recorded in {path}; set labels.visibility_threshold to use it", file=sys.stderr)
@@ -127,7 +123,7 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
         print(f"no verdict: it needs groups A, L and S, got {sorted(results)}", file=sys.stderr)
     out = pilot_dir(cfg) / "verdict.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, default=float))
+    atomic_write_text(out, json.dumps(report, indent=2, default=float))
     print(json.dumps(report, indent=2, default=float))  # stdout holds only JSON
     print(f"wrote {out}", file=sys.stderr)
     return 0

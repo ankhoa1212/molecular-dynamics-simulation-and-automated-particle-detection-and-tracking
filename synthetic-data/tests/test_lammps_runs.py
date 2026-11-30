@@ -86,6 +86,47 @@ def test_a_truncated_dump_fails_loudly_and_is_removed(cfg, tmp_path):
     assert not (out / "trunc.lammpstrj").exists()
 
 
+def test_an_interrupted_run_clears_stale_outputs_and_leaves_no_partial_dump(
+    cfg, tmp_path, monkeypatch
+):
+    from synthetic_data import lammps_runs
+
+    fake = tmp_path / "fake_lmp"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    cfg["lammps"]["binary"] = str(fake)
+    run = plan_scene(cfg, 0.05, seed=3, frames=40, name="cut")
+    out = tmp_path / "out"
+    out.mkdir()
+    for stale in ("cut.lammpstrj", "cut.npz", "cut.log"):  # a previous run's outputs
+        (out / stale).write_text("old")
+    seen = {}
+
+    def interrupted(cmd, cwd):
+        seen["stale"] = sorted(p.name for p in out.iterdir())
+        (out / "cut.lammpstrj").write_text("ITEM: TIMESTEP\n0\n")  # partial dump
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(lammps_runs.subprocess, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_scene(cfg, run, out)
+    assert seen["stale"] == ["cut.json"]  # old dump, cache and log cleared before the run
+    assert not (out / "cut.lammpstrj").exists()
+
+
+def test_more_than_one_rank_needs_mpirun(cfg, tmp_path, monkeypatch):
+    from synthetic_data import lammps_runs
+
+    fake = tmp_path / "fake_lmp"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    cfg["lammps"]["binary"] = str(fake)
+    monkeypatch.setattr(lammps_runs.shutil, "which", lambda name: None)
+    run = plan_scene(cfg, 0.05, seed=3, frames=40, name="mpi")
+    with pytest.raises(FileNotFoundError, match="mpirun"):
+        run_scene(cfg, run, tmp_path / "out", ranks=2)
+
+
 @pytest.fixture
 def short_run(cfg, tmp_path):
     if lammps_binary(cfg) is None:

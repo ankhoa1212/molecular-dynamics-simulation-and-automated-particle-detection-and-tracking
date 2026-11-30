@@ -16,6 +16,7 @@ from synthetic_data.measure import (
     measurement_videos,
     run_measurements,
     spot_offset,
+    update_calibration,
     write_calibration,
 )
 from synthetic_data.realdata import ExcludedVideoError, check_allowed, experiment_splits
@@ -120,3 +121,11 @@ def test_calibration_file_records_provenance(tmp_path, rule):
     path.write_text(yaml.safe_dump(loaded))
     write_calibration(record, path)
     assert yaml.safe_load(path.read_text())["visibility_threshold"]["value"] == 3.0
+    # pilot-calibrate's update keeps the measurements, also from an empty file.
+    update_calibration(path, "visibility_threshold", {"value": 4.0})
+    loaded = yaml.safe_load(path.read_text())
+    assert loaded["visibility_threshold"] == {"value": 4.0} and "noise_sigma_adu" in loaded
+    assert path.read_text().startswith("# Label-free measurements")
+    path.write_text("")
+    update_calibration(path, "visibility_threshold", {"value": 5.0})
+    assert yaml.safe_load(path.read_text()) == {"visibility_threshold": {"value": 5.0}}

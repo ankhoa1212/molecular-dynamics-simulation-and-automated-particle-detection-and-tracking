@@ -174,7 +174,11 @@ def run_scene(cfg: dict, run: SceneRun, out_dir: Path, ranks: int = 1) -> Path:
     if ranks > 1:
         cmd = ["mpirun", "-np", str(ranks)] + cmd
     (out_dir / f"{run.filename}.json").write_text(json.dumps(asdict(run), indent=2))
-    result = subprocess.run(cmd, cwd=out_dir)
+    try:
+        result = subprocess.run(cmd, cwd=out_dir)
+    except BaseException:
+        dump.unlink(missing_ok=True)  # interrupted (e.g. Ctrl-C): never leave a partial dump
+        raise
     snapshots = dump_snapshots(dump)
     if result.returncode != 0 or snapshots != run.frames + 1:
         dump.unlink(missing_ok=True)

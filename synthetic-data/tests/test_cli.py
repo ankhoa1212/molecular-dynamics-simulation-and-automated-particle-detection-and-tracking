@@ -4,7 +4,8 @@ import pytest
 import yaml
 
 from synthetic_data.cli import build_parser, main
-from synthetic_data.config import DEFAULT_CONFIG
+from synthetic_data.config import DEFAULT_CONFIG, ConfigError
+from synthetic_data.realdata import ExcludedVideoError
 
 
 @pytest.mark.parametrize(
@@ -57,3 +58,42 @@ def test_every_help_text_formats():
     subparsers = next(a for a in parser._actions if a.choices and isinstance(a.choices, dict))
     for name, sub in subparsers.choices.items():
         assert sub.format_help(), name
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConfigError("bad value"),
+        ExcludedVideoError("refused video"),
+        FileNotFoundError("no such input"),
+    ],
+)
+def test_every_input_error_type_exits_2_with_one_line(error, monkeypatch, capsys):
+    from synthetic_data import cli
+
+    def fail(args):
+        raise error
+
+    monkeypatch.setattr(cli, "_cmd_check_config", fail)
+    assert main(["check-config"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and str(error) in err and err.count("\n") == 1
+
+
+def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, monkeypatch, capsys):
+    from synthetic_data import pilot
+
+    config = yaml.safe_load(DEFAULT_CONFIG.read_text())
+    config["pilot"]["output_dir"] = str(tmp_path / "pilot")
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    preds = tmp_path / "preds"
+    preds.mkdir()
+    (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
+    monkeypatch.setattr(pilot, "score_against_verified", lambda cfg, df, name: {"f1": 0.5})
+    assert main(["--config", str(path), "pilot-score", "--predictions", str(preds)]) == 0
+    out = capsys.readouterr()
+    report = json.loads(out.out)  # stdout is pure JSON
+    assert "verdict" not in report and report["runs"]["A"][0]["f1"] == 0.5
+    assert "no verdict" in out.err
+    assert json.loads((tmp_path / "pilot" / "verdict.json").read_text()) == report

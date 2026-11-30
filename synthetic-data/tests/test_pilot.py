@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 import yaml
 
-from synthetic_data.config import load_config
+from synthetic_data.config import ConfigError, load_config
+from synthetic_data.export import run_fingerprint
 from synthetic_data.pilot import (
     EVALUATION_SET,
     check_group_inputs,
@@ -119,7 +120,11 @@ def test_calibrate_threshold_separates_labeled_beads_from_a_skipped_dimmer_one(
         "crop_centres",
         lambda c: pd.DataFrame({"frame": [0, 0], "x": [100.0, 300.0], "y": [100.0, 120.0]}),
     )
-    monkeypatch.setattr(pilot, "find_video", lambda cfg, e, allow_evaluation=False: Path("t.tif"))
+    scoring = verified.full_frame_experiment(cfg)
+    videos = {"toy-80": "toy-80 video.tif", "Au Cit 100%": f"{scoring} Redo_1.tif"}
+    monkeypatch.setattr(  # resolves names the way realdata.find_video does
+        pilot, "find_video", lambda cfg, e, allow_evaluation=False: Path(videos.get(e, f"{e}.tif"))
+    )
     monkeypatch.setattr(pilot, "read_page", lambda path, page: image)
     monkeypatch.setattr(pilot, "additions_precision", lambda cfg, log: {})
     out = pilot.calibrate_threshold(cfg, log=lambda m: None)
@@ -128,13 +133,18 @@ def test_calibrate_threshold_separates_labeled_beads_from_a_skipped_dimmer_one(
     rule = pilot.AppearanceRule.from_config(cfg)
     vis = pilot.measure_beads(image, np.array(centres), rule).visibility
     assert vis[2] < out["visibility_threshold"] <= min(vis[0], vis[1]) + 1e-3  # 3 decimals
-    # The scoring video must never set the threshold (R18).
-    scoring = verified.full_frame_experiment(cfg)
-    monkeypatch.setattr(
-        verified, "crops", lambda cfg: [verified.Crop(crop.csv, scoring, (0, 0), (420, 360), 1)]
-    )
-    with pytest.raises(ExcludedVideoError, match="scoring video"):
-        pilot.calibrate_threshold(cfg, log=lambda m: None)
+    # The scoring video must never set the threshold (R18), even under a short name that
+    # only resolves to it.
+    for name in (scoring, "Au Cit 100%"):
+        monkeypatch.setattr(
+            verified,
+            "crops",
+            lambda cfg, n=name: [verified.Crop(crop.csv, n, (0, 0), (420, 360), 1)],
+        )
+        with pytest.raises(ExcludedVideoError, match="scoring video"):
+            pilot.calibrate_threshold(cfg, log=lambda m: None)
+        with pytest.raises(ExcludedVideoError, match="scoring video"):  # additions_precision
+            pilot.crop_video(cfg, verified.crops(cfg)[0])
 
 
 def test_threshold_is_unidentified_when_nothing_was_skipped():
@@ -226,14 +236,20 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
     syn = "synthetic-toy_frame_00000.png"
     (run / "annotations.json").write_text(
         json.dumps(
-            {
-                "images": [{"id": 1, "file_name": syn}],
+            {  # two frames; pilot.synthetic_frames takes the first
+                "images": [
+                    {"id": 2, "file_name": "synthetic-toy_frame_00001.png"},
+                    {"id": 1, "file_name": syn},
+                ],
                 "annotations": [
                     {"id": k, "image_id": 1, "bbox": [k * 50.0, 0.0, 40, 40]} for k in (1, 2, 3)
-                ],
+                ]
+                + [{"id": 4, "image_id": 2, "bbox": [0.0, 0.0, 40, 40]}],
             }
         )
     )
+    cfg["pilot"]["synthetic_frames"] = 1
+    (run / "run.json").write_text(json.dumps({"fingerprint": run_fingerprint(cfg)}))
     monkeypatch.setattr(
         pilot,
         "added_labels",
@@ -266,6 +282,15 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
         assert group["A"][key] == group["R"][key]
     a_cfg = yaml.safe_load((pilot.pilot_dir(cfg) / "A" / "rf_detr_overrides.yaml").read_text())
     assert a_cfg["training"]["aug_config"] == cfg["pilot"]["augmentation"]
+
+    # Group S never takes frames labeled under other inputs, or fewer frames than configured.
+    cfg["labels"]["visibility_threshold"] += 1.0
+    with pytest.raises(ConfigError, match="not generated from the current config"):
+        pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
+    cfg["labels"]["visibility_threshold"] -= 1.0
+    cfg["pilot"]["synthetic_frames"] = 3
+    with pytest.raises(ConfigError, match="holds 2 frames"):
+        pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
 
 
 def test_missed_beads_adds_only_unlabeled_visible_beads(cfg, monkeypatch):

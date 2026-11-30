@@ -516,16 +516,32 @@ def load_calibration(cfg: dict) -> dict:
 
 # Calibration records other commands add (pilot-calibrate); a new measurement keeps them.
 KEPT_RECORDS = ("visibility_threshold",)
+CALIBRATION_HEADER = (
+    "# Label-free measurements of the real 2 um videos (synthetic_data/measure.py), plus the\n"
+    "# records pilot-calibrate adds. Written by synthetic_data.cli; do not edit by hand.\n"
+)
+
+
+def _read_calibration(path: Path) -> dict:
+    return (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
+
+
+def _write_calibration_file(path: Path, record: dict) -> None:
+    atomic_write_text(path, CALIBRATION_HEADER + yaml.safe_dump(record, sort_keys=False, width=100))
 
 
 def write_calibration(record: dict, path: Path) -> None:
-    previous = yaml.safe_load(path.read_text()) if path.exists() else None
+    """Write a new measurement, keeping the records other commands added (KEPT_RECORDS)."""
+    previous = _read_calibration(path)
     record = dict(record)
     for key in KEPT_RECORDS:
-        if previous and key in previous and key not in record:
+        if key in previous and key not in record:
             record[key] = previous[key]
-    header = (
-        "# Label-free measurements of the real 2 um videos (synthetic_data/measure.py).\n"
-        "# Written by `python -m synthetic_data.cli measure`; do not edit by hand.\n"
-    )
-    atomic_write_text(path, header + yaml.safe_dump(record, sort_keys=False, width=100))
+    _write_calibration_file(path, record)
+
+
+def update_calibration(path: Path, key: str, value) -> None:
+    """Set one record (e.g. pilot-calibrate's ``visibility_threshold``), keeping the rest."""
+    record = _read_calibration(path)
+    record[key] = value
+    _write_calibration_file(path, record)

@@ -98,6 +98,19 @@ def match(
 # --- Threshold calibration on the verified 80% crops ----------------------------------
 
 
+def crop_video(cfg: dict, crop: verified.Crop) -> Path:
+    """The raw video of a verified crop, which tunes the threshold, so it must never be the
+    scoring video (R18). Checked on the resolved file, as a short configured name can
+    resolve to it."""
+    path = find_video(cfg, crop.experiment, allow_evaluation=True)
+    if matching_experiment(path.name, [verified.full_frame_experiment(cfg)]):
+        raise ExcludedVideoError(
+            f"crop '{crop.experiment}' resolves to the scoring video {path.name}; the scoring "
+            "video must not set the threshold (R18)"
+        )
+    return path
+
+
 def calibrate_threshold(cfg: dict, log=print) -> dict:
     """Visibility threshold that best reproduces which beads the reviewers labeled.
 
@@ -107,12 +120,9 @@ def calibrate_threshold(cfg: dict, log=print) -> dict:
     """
     rule = AppearanceRule.from_config(cfg)
     radius = match_radius_px(cfg)
-    scoring = verified.full_frame_experiment(cfg)
     pos, neg, sources = [], [], []
     for crop in verified.crops(cfg):
-        if matching_experiment(crop.experiment, [scoring]):
-            raise ExcludedVideoError("the scoring video must not set the threshold (R18)")
-        path = find_video(cfg, crop.experiment, allow_evaluation=True)
+        path = crop_video(cfg, crop)
         centres = verified.crop_centres(crop)
         frames = sorted(centres["frame"].unique())
         for frame_index in frames:
@@ -158,7 +168,7 @@ def additions_precision(cfg: dict, log=print) -> dict:
     added = {c: [0, 0] for c in CLASSES}
     verified_total = missed_by_lodestar = 0
     for crop in verified.crops(cfg):
-        path = find_video(cfg, crop.experiment, allow_evaluation=True)
+        path = crop_video(cfg, crop)
         ids = {}
         for im in coco["images"]:
             if matching_experiment(im["file_name"], [crop.experiment]):
@@ -454,6 +464,38 @@ def write_rf_detr_configs(cfg: dict, group: str, root: Path, overrides: dict) ->
     return paths
 
 
+def synthetic_entries(cfg: dict, out: Path, run: str) -> list:
+    """Group S's synthetic frames: the first ``pilot.synthetic_frames`` frames of ``run``.
+
+    The run must have been generated from the current inputs (its ``run.json`` fingerprint):
+    otherwise its labels could follow another visibility threshold or bead appearance than
+    the one the pilot reports.
+    """
+    from synthetic_data.export import run_fingerprint
+
+    record = out / "run.json"
+    if not record.exists() or json.loads(record.read_text())["fingerprint"] != run_fingerprint(cfg):
+        raise ConfigError(
+            f"synthetic run '{run}' at {out} was not generated from the current config, "
+            "library, calibration and LAMMPS scenes; regenerate it under a new run name"
+        )
+    with open(out / "annotations.json", encoding="utf-8") as fh:
+        syn = json.load(fh)
+    n = get(cfg, "pilot.synthetic_frames")
+    images = sorted(syn["images"], key=lambda im: im["id"])
+    if len(images) < n:
+        raise ConfigError(
+            f"synthetic run '{run}' holds {len(images)} frames; pilot.synthetic_frames is {n}"
+        )
+    boxes: dict[int, list] = {}
+    for a in syn["annotations"]:
+        boxes.setdefault(a["image_id"], []).append(a["bbox"])
+    return [
+        (out / "images" / im["file_name"], im["file_name"], boxes.get(im["id"], []))
+        for im in images[:n]
+    ]
+
+
 def build_groups(
     cfg: dict, threshold: float, synthetic_run: str | None, workers: int = 1, log=print
 ) -> dict:
@@ -491,16 +533,7 @@ def build_groups(
     )
     counts["A"] = counts["R"]
     if synthetic_run:
-        out = run_dir(cfg, synthetic_run)
-        with open(out / "annotations.json", encoding="utf-8") as fh:
-            syn = json.load(fh)
-        syn_boxes: dict[int, list] = {}
-        for a in syn["annotations"]:
-            syn_boxes.setdefault(a["image_id"], []).append(a["bbox"])
-        synthetic = [
-            (out / "images" / im["file_name"], im["file_name"], syn_boxes.get(im["id"], []))
-            for im in syn["images"]
-        ]
+        synthetic = synthetic_entries(cfg, run_dir(cfg, synthetic_run), synthetic_run)
         exp_s = {
             "train": experiments["train"] + [experiment_name(synthetic_run)],
             "val": experiments["val"],

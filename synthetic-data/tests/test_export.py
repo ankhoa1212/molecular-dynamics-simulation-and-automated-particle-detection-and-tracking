@@ -133,6 +133,24 @@ def test_rerun_refuses_changed_inputs_and_stale_extra_frames(cfg, small_library)
     assert len(_coco(cfg, run_dir(cfg, "fp"), "fp", 3)["images"]) == 3
 
 
+def test_run_fingerprint_follows_the_library_file_and_lammps_dumps(cfg, tmp_path):
+    from synthetic_data.export import run_fingerprint
+
+    library = tmp_path / "lib.npz"
+    library.write_text("v1")
+    cfg["library"]["file"] = str(library)
+    base = run_fingerprint(cfg)
+    library.write_text("v2, a rebuilt library")
+    assert run_fingerprint(cfg) != base
+    cfg["geometry"]["source"] = "lammps"
+    dump = tmp_path / "out" / "lammps" / "scene_phi0.10_seed1.lammpstrj"
+    dump.parent.mkdir(parents=True)
+    dump.write_text("one")
+    with_dump = run_fingerprint(cfg)
+    dump.write_text("a rerun scene")
+    assert run_fingerprint(cfg) != with_dump
+
+
 def test_rf_detr_split_selects_synthetic_frames_by_prefix(cfg, small_library, tmp_path):
     spec = importlib.util.spec_from_file_location("rfdetr_dataset", REPO / "rf-detr" / "dataset.py")
     dataset = importlib.util.module_from_spec(spec)
