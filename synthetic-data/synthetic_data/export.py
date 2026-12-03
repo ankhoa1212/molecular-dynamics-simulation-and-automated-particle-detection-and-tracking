@@ -33,9 +33,8 @@ from synthetic_data.compose import Frame, real_bright_targets, render_frame
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
 from synthetic_data.geometry import lammps_dumps, random_scene
+from synthetic_data.labels import coco_box, coco_document, yolo_label_text
 from synthetic_data.library import Library, LibrarySpec
-
-CATEGORY = {"id": 1, "name": "particle", "supercategory": "none"}
 
 
 def run_dir(cfg: dict, run: str) -> Path:
@@ -146,11 +145,10 @@ def write_frame(cfg: dict, frame: Frame, out: Path, run: str, i: int) -> None:
     labeled = labeled_mask(cfg, frame.beads)
     w, h = get(cfg, "frame.width_px"), get(cfg, "frame.height_px")
     box = get(cfg, "labels.box_px")
-    lines = [
-        f"0 {x / w:.6f} {y / h:.6f} {box / w:.6f} {box / h:.6f}"
-        for x, y in zip(frame.beads["x"][labeled], frame.beads["y"][labeled])
-    ]
-    atomic_write_text(paths["yolo_label"], "\n".join(lines) + ("\n" if lines else ""))
+    centres = zip(frame.beads["x"][labeled], frame.beads["y"][labeled])
+    atomic_write_text(
+        paths["yolo_label"], yolo_label_text([(x, y, box, box) for x, y in centres], w, h)
+    )
     beads = []
     for k in range(len(frame.beads["id"])):
         beads.append(
@@ -212,42 +210,19 @@ def _worker_generate(args: tuple[str, int, str]) -> int:
 def write_annotations(cfg: dict, out: Path, run: str, frames: range) -> Path:
     """Assemble ``annotations.json`` from per-frame metadata (image id = frame + 1)."""
     box = get(cfg, "labels.box_px")
-    images, annotations = [], []
+    images, boxes = [], []
     for i in frames:
         meta = json.loads(frame_paths(out, run, i)["metadata"].read_text())
-        image_id = i + 1
         images.append(
             {
-                "id": image_id,
+                "id": i + 1,
                 "file_name": meta["file_name"],
                 "width": meta["width"],
                 "height": meta["height"],
             }
         )
-        for bead in meta["beads"]:
-            if bead["labeled"]:
-                annotations.append(
-                    {
-                        "id": len(annotations) + 1,
-                        "image_id": image_id,
-                        "category_id": CATEGORY["id"],
-                        "bbox": [
-                            round(bead["x"] - box / 2, 3),
-                            round(bead["y"] - box / 2, 3),
-                            box,
-                            box,
-                        ],
-                        "area": float(box * box),
-                        "iscrowd": 0,
-                    }
-                )
-    coco = {
-        "info": {"description": f"synthetic brightfield run {run}"},
-        "licenses": [],
-        "categories": [CATEGORY],
-        "images": images,
-        "annotations": annotations,
-    }
+        boxes.append([coco_box(b["x"], b["y"], box) for b in meta["beads"] if b["labeled"]])
+    coco = coco_document(f"synthetic brightfield run {run}", images, boxes)
     path = out / "annotations.json"
     atomic_write_text(path, json.dumps(coco))
     return path

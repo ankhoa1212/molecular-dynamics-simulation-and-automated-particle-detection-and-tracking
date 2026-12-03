@@ -130,7 +130,7 @@ def coherent_stack(
     # Put the bead at the canvas centre pixel; scale the inverse FFT to the integral.
     x0 = -(n // 2) * dx
     dk = kk[1] - kk[0]
-    spectrum *= np.exp(-1j * (kx + ky) * x0) * (n * n * dk * dk)
+    spectrum *= np.exp(1j * (kx + ky) * x0) * (n * n * dk * dk)
     depths = np.asarray(spec.depths_um)
     propagate = np.exp(1j * (kz - kz_in)[None, :, :] * depths[:, None, None])
     fields = sfft.ifft2((spectrum[None] * propagate).astype(np.complex64), workers=-1)

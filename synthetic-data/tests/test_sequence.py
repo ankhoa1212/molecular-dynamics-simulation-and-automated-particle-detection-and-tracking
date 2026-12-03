@@ -122,3 +122,35 @@ def test_sequence_keeps_ids_while_appearance_changes(cfg, small_library, tmp_pat
     assert set(tracks[0]) == {"frame", "particle_id", "x", "y"}
     assert sum(g["n_particles"] for g in gt) == len(tracks)
     assert len(list((out / "frames").glob("frame_*.png"))) == 12
+
+
+def test_a_crashed_rerun_leaves_no_old_ground_truth_beside_new_frames(
+    cfg, small_library, tmp_path, monkeypatch
+):
+    from synthetic_data import sequence
+
+    box = (14.0, 12.0)
+    start = np.stack(np.meshgrid(np.arange(4) * 2.2 + 1.5, np.arange(3) * 2.0 + 1.5), -1).reshape(
+        -1, 2
+    )
+    walk = start + np.cumsum(np.random.default_rng(5).normal(0, 0.03, (10, len(start), 2)), axis=0)
+    dump = tmp_path / "walk.lammpstrj"
+    _write_dump(dump, walk, box)
+    cfg["lammps"]["frame_displacement_px"] = 1.0
+    out = write_sequence(cfg, small_library, "rerun", 4, dump=dump, log=lambda m: None)
+    assert all((out / name).exists() for name in sequence.SEQUENCE_FILES)
+
+    real_render = sequence.render_frame
+    calls = {"n": 0}
+
+    def crash_on_third_frame(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise RuntimeError("killed mid-render")
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(sequence, "render_frame", crash_on_third_frame)
+    with pytest.raises(RuntimeError, match="mid-render"):
+        write_sequence(cfg, small_library, "rerun", 4, dump=dump, log=lambda m: None)
+    assert not any((out / name).exists() for name in sequence.SEQUENCE_FILES)
+    assert len(list((out / "frames").glob("frame_*.png"))) == 2

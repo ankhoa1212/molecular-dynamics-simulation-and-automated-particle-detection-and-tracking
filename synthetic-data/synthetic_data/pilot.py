@@ -38,6 +38,7 @@ from scipy.spatial import cKDTree
 from synthetic_data.appearance import BRIGHT, DARK, FAINT, AppearanceRule, find_beads, measure_beads
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
+from synthetic_data.labels import coco_box, coco_document, yolo_label_text
 from synthetic_data.realdata import (
     ExcludedVideoError,
     experiment_splits,
@@ -352,10 +353,6 @@ def check_group_inputs(cfg: dict, file_names: list[str]) -> None:
             )
 
 
-def _box(x: float, y: float, box: float) -> list[float]:
-    return [round(x - box / 2, 3), round(y - box / 2, 3), box, box]
-
-
 def write_group(
     cfg: dict,
     group: str,
@@ -377,7 +374,7 @@ def write_group(
     for tree in (coco_dir / "images", root / "yolo"):
         shutil.rmtree(tree, ignore_errors=True)
     (coco_dir / "images").mkdir(parents=True, exist_ok=True)
-    images, annotations = [], []
+    images = []
     w, h = get(cfg, "frame.width_px"), get(cfg, "frame.height_px")
     split_of = {}
     for split_name in ("train", "val"):
@@ -393,17 +390,6 @@ def write_group(
             link.unlink()
         link.symlink_to(Path(source).resolve())
         images.append({"id": image_id, "file_name": name, "width": w, "height": h})
-        for b in boxes:
-            annotations.append(
-                {
-                    "id": len(annotations) + 1,
-                    "image_id": image_id,
-                    "category_id": 1,
-                    "bbox": b,
-                    "area": float(b[2] * b[3]),
-                    "iscrowd": 0,
-                }
-            )
         hit = matching_experiment(name, list(split_of))
         if hit is None:
             raise ConfigError(f"'{name}' matches no train/val experiment of group {group}")
@@ -412,20 +398,9 @@ def write_group(
         if img.is_symlink() or img.exists():
             img.unlink()
         img.symlink_to(Path(source).resolve())
-        lines = [
-            f"0 {(b[0] + b[2] / 2) / w:.6f} {(b[1] + b[3] / 2) / h:.6f} {b[2] / w:.6f} {b[3] / h:.6f}"
-            for b in boxes
-        ]
-        (split_dir / "labels" / f"{Path(name).stem}.txt").write_text(
-            "\n".join(lines) + "\n" if lines else ""
-        )
-    coco = {
-        "info": {"description": f"pilot group {group}"},
-        "licenses": [],
-        "categories": [{"id": 1, "name": "particle", "supercategory": "none"}],
-        "images": images,
-        "annotations": annotations,
-    }
+        centred = [(b[0] + b[2] / 2, b[1] + b[3] / 2, b[2], b[3]) for b in boxes]
+        (split_dir / "labels" / f"{Path(name).stem}.txt").write_text(yolo_label_text(centred, w, h))
+    coco = coco_document(f"pilot group {group}", images, [boxes for _, _, boxes in entries])
     (coco_dir / "annotations.json").write_text(json.dumps(coco))
     (root / "yolo" / "data.yaml").write_text(
         f"path: {(root / 'yolo').resolve()}\ntrain: train/images\nval: valid/images\n\nnames:\n  0: particle\n"
@@ -501,9 +476,21 @@ def synthetic_entries(cfg: dict, out: Path, run: str) -> list:
 def build_groups(
     cfg: dict, threshold: float, synthetic_run: str | None, workers: int = 1, log=print
 ) -> dict:
-    """Write all four groups; returns counts per group."""
+    """Write all four groups; returns counts per group.
+
+    Every refusal happens before any group is written, so a refused build never leaves
+    one group rebuilt beside another built from older labels.
+    """
     from synthetic_data.export import experiment_name, run_dir
 
+    if synthetic_run:
+        synthetic = synthetic_entries(cfg, run_dir(cfg, synthetic_run), synthetic_run)
+    elif (pilot_dir(cfg) / "S").exists():
+        raise ConfigError(
+            f"group S exists at {pilot_dir(cfg) / 'S'} from an earlier build; rebuilding R, A "
+            "and L without it would leave S on older labels. Rebuild with group S, or move "
+            "that folder away first"
+        )
     with open(resolve_path(cfg, "paths.coco_annotations"), encoding="utf-8") as fh:
         coco = json.load(fh)
     images_dir = resolve_path(cfg, "paths.coco_annotations").parent / "images"
@@ -520,7 +507,7 @@ def build_groups(
     ]
     added = added_labels(cfg, coco, images, threshold, workers, log)
     real_l = [
-        (src, name, boxes + [_box(x, y, box) for x, y, _ in added.get(name, [])])
+        (src, name, boxes + [coco_box(x, y, box) for x, y, _ in added.get(name, [])])
         for src, name, boxes in real_r
     ]
     counts = {}
@@ -535,7 +522,6 @@ def build_groups(
     )
     counts["A"] = counts["R"]
     if synthetic_run:
-        synthetic = synthetic_entries(cfg, run_dir(cfg, synthetic_run), synthetic_run)
         exp_s = {
             "train": experiments["train"] + [experiment_name(synthetic_run)],
             "val": experiments["val"],

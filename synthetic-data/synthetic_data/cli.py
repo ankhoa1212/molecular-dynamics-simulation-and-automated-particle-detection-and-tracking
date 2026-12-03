@@ -229,7 +229,11 @@ def build_parser() -> argparse.ArgumentParser:
     ).set_defaults(func=_cmd_pilot_calibrate)
     pbuild = sub.add_parser("pilot-build", help="write pilot groups R, A, L, S")
     pbuild.add_argument("--workers", type=int, default=1)
-    pbuild.add_argument("--no-synthetic", action="store_true", help="skip group S")
+    pbuild.add_argument(
+        "--no-synthetic",
+        action="store_true",
+        help="skip group S (refused while an earlier group S exists)",
+    )
     pbuild.set_defaults(func=_cmd_pilot_build)
     pscore = sub.add_parser("pilot-score", help="score predictions on the verified frames")
     pscore.add_argument(

@@ -14,6 +14,7 @@ boundary        p p p
 atom_style      atomic
 
 variable        filename index scene
+variable        dump_file index ${filename}.lammpstrj   # run_scene writes a .partial name, renamed when complete
 variable        seed index 12345
 variable        lattice_spacing index 1.08     # crystal spacing in bead diameters (real: 47.96 px)
 variable        nx index 70                    # lattice cells along x
@@ -61,7 +62,7 @@ run             ${equil_steps}
 # --- Production: one dump per camera frame ---
 reset_timestep  0
 timestep        ${dt}
-dump            frames all custom ${dump_every} ${filename}.lammpstrj id type x y
+dump            frames all custom ${dump_every} ${dump_file} id type x y
 dump_modify     frames sort id
 variable        production_steps equal ${frames}*${dump_every}
 run             ${production_steps}

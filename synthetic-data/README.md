@@ -77,7 +77,7 @@ What group L corrects, measured on the verified 80% crops (`pilot-calibrate` rec
 
 ## Sequences and the benchmark
 
-`sequence` writes `frames/frame_*.png`, `ground_truth.json` and `ground_truth_tracks.csv` in the formats `verification/render.py` produces, plus `trajectories.csv` with every bead. Score it with `verification/benchmark.py --frames <seq>/frames --ground-truth <seq>/ground_truth.json --ground-truth-tracks <seq>/ground_truth_tracks.csv`. Use a copy of `verification/config.yaml` with these changes, so matching is at half a bead diameter (22.2 px):
+`sequence` writes `frames/frame_*.png`, `ground_truth.json` and `ground_truth_tracks.csv` in the formats `verification/render.py` produces, plus `trajectories.csv` with every bead. `params.json` is written last, so a sequence folder without it is incomplete (a rerun clears the old ground truth before rendering). Score it with `verification/benchmark.py --frames <seq>/frames --ground-truth <seq>/ground_truth.json --ground-truth-tracks <seq>/ground_truth_tracks.csv`. Use a copy of `verification/config.yaml` with these changes, so matching is at half a bead diameter (22.2 px):
 
 - `dataset_profile: <repo>/dataset-profiles/synthetic-brightfield-2um.yaml`;
 - `benchmark.match_distance: 22.2` (detection metrics);

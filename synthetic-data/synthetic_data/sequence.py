@@ -24,6 +24,7 @@ id if it comes back (its periodic image re-enters elsewhere), so tracks never ju
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 from dataclasses import asdict
@@ -43,8 +44,12 @@ from synthetic_data.compose import (
 )
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.export import labeled_mask
+from synthetic_data.files import atomic_write_text
 from synthetic_data.geometry import Trajectory, lammps_dumps, lammps_window, load_trajectory
 from synthetic_data.library import Library
+
+# Written after the frames, params.json last: its presence marks a complete sequence.
+SEQUENCE_FILES = ("ground_truth.json", "ground_truth_tracks.csv", "trajectories.csv", "params.json")
 
 
 def isolated_displacement_px(cfg: dict, traj: Trajectory, stride: int, frames: int = 50) -> float:
@@ -180,8 +185,13 @@ def write_sequence(
 
     out = resolve_path(cfg, "output_dir") / "sequences" / run
     (out / "frames").mkdir(parents=True, exist_ok=True)
-    for stale in (out / "frames").glob("frame_*.png"):  # a sequence is always rendered whole
+    # A sequence is always rendered whole. Clear the previous run's frames and ground truth
+    # first, so a crash mid-render never leaves new frames beside old labels; params.json is
+    # written last and marks a complete sequence.
+    for stale in (out / "frames").glob("frame_*.png"):
         stale.unlink()
+    for name in SEQUENCE_FILES:
+        (out / name).unlink(missing_ok=True)
     scenes = [lammps_window(cfg, traj, start + t * stride, origin, margin) for t in range(n_frames)]
     present = np.zeros((n_frames, len(traj.ids)), bool)
     for t, scene in enumerate(scenes):
@@ -194,7 +204,9 @@ def write_sequence(
         frame = render_frame(
             cfg, library, scene, rng, params=params, depths=depths[t, cols], classes=classes
         )
-        cv2.imwrite(str(out / "frames" / f"frame_{t:05d}.png"), frame.png)
+        png = out / "frames" / f"frame_{t:05d}.png"
+        if not cv2.imwrite(str(png), frame.png):
+            raise OSError(f"could not write {png}")
         labeled = labeled_mask(cfg, frame.beads)
         positions = []
         for k, col in enumerate(cols):
@@ -227,29 +239,32 @@ def write_sequence(
         )
         if t % 10 == 0:
             log(f"  frame {t}: {len(positions)} labeled beads")
-    (out / "ground_truth.json").write_text(json.dumps(ground_truth))
-    with open(out / "ground_truth_tracks.csv", "w", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["frame", "particle_id", "x", "y"])
-        writer.writeheader()
-        writer.writerows(track_rows)
-    with open(out / "trajectories.csv", "w", newline="") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(
-            [
-                "frame",
-                "atom_id",
-                "track_id",
-                "x",
-                "y",
-                "depth_um",
-                "visibility",
-                "class",
-                "in_frame",
-                "labeled",
-            ]
-        )
-        writer.writerows(all_rows)
-    (out / "params.json").write_text(
+    atomic_write_text(out / "ground_truth.json", json.dumps(ground_truth))
+    buf = io.StringIO(newline="")
+    writer = csv.DictWriter(buf, fieldnames=["frame", "particle_id", "x", "y"])
+    writer.writeheader()
+    writer.writerows(track_rows)
+    atomic_write_text(out / "ground_truth_tracks.csv", buf.getvalue())
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "frame",
+            "atom_id",
+            "track_id",
+            "x",
+            "y",
+            "depth_um",
+            "visibility",
+            "class",
+            "in_frame",
+            "labeled",
+        ]
+    )
+    writer.writerows(all_rows)
+    atomic_write_text(out / "trajectories.csv", buf.getvalue())
+    atomic_write_text(
+        out / "params.json",
         json.dumps(
             {
                 "dump": str(dump),
@@ -260,6 +275,6 @@ def write_sequence(
                 "vertical_step_um": vertical_step_um(cfg),
             },
             indent=2,
-        )
+        ),
     )
     return out

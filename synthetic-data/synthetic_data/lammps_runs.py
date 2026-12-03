@@ -163,30 +163,36 @@ def run_scene(cfg: dict, run: SceneRun, out_dir: Path, ranks: int = 1) -> Path:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     dump = out_dir / f"{run.filename}.lammpstrj"
+    # LAMMPS writes under a name the scene glob never matches; only a complete dump is
+    # renamed into place, so a hard kill (SIGKILL, OOM, closed terminal) leaves no dump
+    # that a later generate run would trust.
+    partial = out_dir / f"{run.filename}.lammpstrj.partial"
     log = out_dir / f"{run.filename}.log"
     # Clear the previous run's outputs: the scene glob and the parsed-trajectory cache must
     # never see a stale or partial dump.
-    for stale in (dump, dump.with_suffix(".npz"), log):
+    for stale in (dump, partial, dump.with_suffix(".npz"), log):
         stale.unlink(missing_ok=True)
     cmd = [binary, "-in", str(SCENE_INPUT), "-log", log.name, "-screen", "none"]
     for key, value in run.lammps_vars().items():
         cmd += ["-var", key, value]
+    cmd += ["-var", "dump_file", partial.name]
     if ranks > 1:
         cmd = ["mpirun", "-np", str(ranks)] + cmd
     (out_dir / f"{run.filename}.json").write_text(json.dumps(asdict(run), indent=2))
     try:
         result = subprocess.run(cmd, cwd=out_dir)
     except BaseException:
-        dump.unlink(missing_ok=True)  # interrupted (e.g. Ctrl-C): never leave a partial dump
+        partial.unlink(missing_ok=True)  # interrupted (e.g. Ctrl-C): never leave a partial dump
         raise
-    snapshots = dump_snapshots(dump)
+    snapshots = dump_snapshots(partial)
     if result.returncode != 0 or snapshots != run.frames + 1:
-        dump.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
         tail = log.read_text(errors="replace").splitlines()[-15:] if log.exists() else []
         raise RuntimeError(
             f"LAMMPS run {run.filename} failed (exit {result.returncode}, {snapshots} of "
             f"{run.frames + 1} snapshots); last log lines:\n" + "\n".join(tail)
         )
+    os.replace(partial, dump)
     return dump
 
 

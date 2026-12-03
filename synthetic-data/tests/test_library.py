@@ -134,6 +134,17 @@ def test_canvas_padding_keeps_truncation_under_two_percent():
     assert np.all(rms / contrast < 0.02)
 
 
+@pytest.mark.parametrize("canvas_px", [384, 385])
+def test_bead_sits_on_the_crop_centre_for_either_canvas_parity(canvas_px):
+    # An on-axis bead is point-symmetric about its centre, so the crop must be too; a bead
+    # one pixel off the centre pixel breaks the symmetry.
+    spec = dataclasses.replace(
+        SMALL, depths_um=(BRIGHT_DEPTH,), offsets_na=(0.0,), canvas_px=canvas_px
+    )
+    image = build(spec)[0, 0, 0]
+    assert np.abs(image - image[::-1, ::-1]).max() < 1e-6 * np.abs(image - 1).max()
+
+
 def test_blur_softens_edges_and_keeps_background(small):
     blurred = small.blurred(5.0)
     original = small.lookup(BRIGHT_DEPTH, 0.7, 0.0)

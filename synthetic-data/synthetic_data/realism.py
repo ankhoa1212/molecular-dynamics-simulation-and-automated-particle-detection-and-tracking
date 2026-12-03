@@ -29,7 +29,12 @@ import numpy as np
 import yaml
 
 from synthetic_data.appearance import BRIGHT, AppearanceRule, find_beads
-from synthetic_data.compose import BrightTargets, real_bright_targets, render_frame
+from synthetic_data.compose import (
+    BrightTargets,
+    real_bright_targets,
+    render_frame,
+    stretch_to_uint8,
+)
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.geometry import random_scene
 from synthetic_data.library import Library
@@ -100,10 +105,6 @@ class FrameSet:
     counts: list[int]  # label-free bead count per frame
 
 
-def _stretch(frame: np.ndarray) -> np.ndarray:
-    return cv2.normalize(frame, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-
-
 def real_frames(cfg: dict, per_video: int) -> FrameSet:
     rule = AppearanceRule.from_config(cfg)
     adu, png, counts = [], [], []
@@ -112,7 +113,7 @@ def real_frames(cfg: dict, per_video: int) -> FrameSet:
         for page in np.linspace(0, page_count(path) - 1, per_video).astype(int):
             frame = read_page(path, int(page))
             adu.append(frame)
-            png.append(_stretch(frame))
+            png.append(stretch_to_uint8(frame))
             counts.append(len(find_beads(frame, rule)))
     return FrameSet("real", adu, png, counts)
 

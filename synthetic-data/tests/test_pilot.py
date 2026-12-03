@@ -284,10 +284,17 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
     a_cfg = yaml.safe_load((pilot.pilot_dir(cfg) / "A" / "rf_detr_overrides.yaml").read_text())
     assert a_cfg["training"]["aug_config"] == cfg["pilot"]["augmentation"]
 
-    # Group S never takes frames labeled under other inputs, or fewer frames than configured.
+    # Group S never takes frames labeled under other inputs, or fewer frames than configured;
+    # a refused build writes nothing, so L is never rebuilt beside a stale S.
+    l_labels = pilot.pilot_dir(cfg) / "L" / "coco" / "annotations.json"
+    built = l_labels.stat().st_mtime_ns
     cfg["labels"]["visibility_threshold"] += 1.0
     with pytest.raises(ConfigError, match="not generated from the current config"):
         pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
+    assert l_labels.stat().st_mtime_ns == built
+    with pytest.raises(ConfigError, match="group S exists"):
+        pilot.build_groups(cfg, 3.0, None, log=lambda m: None)
+    assert l_labels.stat().st_mtime_ns == built
     cfg["labels"]["visibility_threshold"] -= 1.0
     cfg["pilot"]["synthetic_frames"] = 3
     with pytest.raises(ConfigError, match="holds 2 frames"):
@@ -464,3 +471,75 @@ def test_verdict_reports_rare_recall_separately():
     )
     assert out["f1"]["outcome"].startswith("S = L = A")
     assert out["rare_recall"]["outcome"].startswith("S > L, A")
+
+
+def test_additions_precision_counts_added_boxes_against_verified_beads(cfg, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from synthetic_data import pilot
+
+    cfg["labels"]["visibility_threshold"] = 5.0
+    # LodeSTAR labeled one bead in frame 0 and nothing in frame 5; frame 10 has no labels file.
+    coco = {
+        "images": [
+            {"id": 1, "file_name": "toy-80 video_frame_00000.png"},
+            {"id": 2, "file_name": "toy-80 video_frame_00005.png"},
+            {"id": 3, "file_name": "other video_frame_00000.png"},
+        ],
+        "annotations": [{"id": 1, "image_id": 1, "bbox": [80.0, 80.0, 40, 40]}],
+    }
+    real = tmp_path / "coco" / "annotations.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps(coco))
+    cfg["paths"]["coco_annotations"] = str(real)
+    crop = verified.Crop(tmp_path / "gt.csv", "toy-80", (0, 0), (420, 360), 1)
+    monkeypatch.setattr(verified, "crops", lambda cfg: [crop])
+    monkeypatch.setattr(  # reviewer-verified beads; frame 10 has no LodeSTAR image
+        verified,
+        "crop_centres",
+        lambda c: pd.DataFrame(
+            {
+                "frame": [0, 0, 5, 10],
+                "x": [100.0, 300.0, 200.0, 50.0],
+                "y": [100.0, 120.0, 200.0, 50.0],
+            }
+        ),
+    )
+    monkeypatch.setattr(pilot, "crop_video", lambda cfg, c: Path("toy.tif"))
+    monkeypatch.setattr(pilot, "read_page", lambda path, page: np.full((1, 1), page))
+    # Label-free detections per frame: (x, y, visibility, class).
+    found = {
+        0: [
+            (100.0, 100.0, 10.0, "bright"),  # LodeSTAR already has it: not added
+            (300.0, 120.0, 10.0, "faint"),  # added, a verified bead
+            (50.0, 250.0, 10.0, "dark"),  # added, no verified bead: a false addition
+            (380.0, 300.0, 1.0, "bright"),  # below the labeling threshold: not added
+        ],
+        5: [(200.0, 200.0, 10.0, "bright")],  # no LodeSTAR boxes in this frame: added, real
+    }
+    monkeypatch.setattr(
+        pilot,
+        "find_beads",
+        lambda frame, rule: np.array([b[:2] for b in found[int(frame[0, 0])]]),
+    )
+
+    def measure(frame, centres, rule):
+        rows = {b[:2]: b for b in found[int(frame[0, 0])]}
+        hits = [rows[tuple(c)] for c in centres]
+        return SimpleNamespace(
+            visibility=np.array([b[2] for b in hits]), classes=np.array([b[3] for b in hits])
+        )
+
+    monkeypatch.setattr(pilot, "measure_beads", measure)
+
+    out = pilot.additions_precision(cfg, log=lambda m: None)
+
+    assert out["added"] == 3 and out["real"] == 2
+    assert out["precision"] == pytest.approx(2 / 3, abs=1e-4)
+    assert out["by_class"] == {
+        "bright": {"added": 1, "real": 1},
+        "faint": {"added": 1, "real": 1},
+        "dark": {"added": 1, "real": 0},
+    }
+    assert out["verified_beads"] == 3  # frame 10 is skipped: LodeSTAR never labeled it
+    assert out["verified_beads_lodestar_missed"] == 2  # (300, 120) in frame 0, all of frame 5

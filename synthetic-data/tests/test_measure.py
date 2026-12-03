@@ -9,6 +9,8 @@ from scipy import ndimage as ndi
 from synthetic_data.appearance import AppearanceRule, local_background
 from synthetic_data.config import load_config
 from synthetic_data.measure import (
+    CLASSES,
+    FrameStats,
     aggregate,
     frame_statistics,
     lag1_autocorrelation,
@@ -129,3 +131,44 @@ def test_calibration_file_records_provenance(tmp_path, rule):
     path.write_text("")
     update_calibration(path, "visibility_threshold", {"value": 5.0})
     assert yaml.safe_load(path.read_text()) == {"visibility_threshold": {"value": 5.0}}
+
+
+def _stats(level: float, noise: float, elongations=()) -> FrameStats:
+    return FrameStats(
+        noise=noise,
+        background_level=level,
+        bead_free_level=level,
+        saturated_fraction=0.0,
+        lag1=0.0,
+        n_beads=0,
+        class_counts={c: 0 for c in CLASSES},
+        centre_contrast=np.zeros(0),
+        visibility=np.zeros(0),
+        nn_px=np.zeros(0),
+        profiles={c: [] for c in CLASSES},
+        elongations=list(elongations),
+    )
+
+
+def test_noise_model_recovers_read_noise_and_gain(rule):
+    # variance = read_noise^2 + gain x level, sampled at four background levels
+    read_noise, gain = 3.0, 0.5
+    levels = [1000.0, 1500.0, 2000.0, 2500.0]
+    stats = [_stats(lv, math.sqrt(read_noise**2 + gain * lv)) for lv in levels]
+    fit = aggregate(stats, rule, ["toy"])["noise_model"]["value"]
+    assert fit["read_noise_adu"] == pytest.approx(read_noise, abs=1e-3)
+    assert fit["gain_adu_per_count"] == pytest.approx(gain, abs=1e-5)
+    # Too few frames, or one background level, can't fix a line: no model, not a bad one.
+    assert aggregate(stats[:2], rule, ["toy"])["noise_model"]["value"] == {}
+    flat = [_stats(1000.0, 30.0) for _ in range(4)]
+    assert aggregate(flat, rule, ["toy"])["noise_model"]["value"] == {}
+
+
+def test_motion_blur_reports_elongation_against_displacement(rule):
+    pairs = [(1.0 + 0.1 * d, float(d)) for d in range(5)]  # elongation grows with motion
+    stats = [_stats(1000.0, 30.0, pairs[:3]), _stats(1000.0, 30.0, pairs[3:])]
+    blur = aggregate(stats, rule, ["toy"])["motion_blur"]["value"]
+    assert blur["n"] == 5
+    assert blur["correlation_with_displacement"] == pytest.approx(1.0)
+    assert blur["elongation"]["p50"] == pytest.approx(1.2)
+    assert aggregate([_stats(1000.0, 30.0, pairs[:2])], rule, ["toy"])["motion_blur"]["value"] == {}
