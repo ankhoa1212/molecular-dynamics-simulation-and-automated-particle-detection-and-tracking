@@ -1,0 +1,301 @@
+import math
+
+import cv2
+import numpy as np
+import pytest
+from scipy import ndimage as ndi
+
+from synthetic_data.appearance import BRIGHT, DARK, AppearanceRule
+from synthetic_data.compose import (
+    FrameParams,
+    optical_classes,
+    BrightMix,
+    BrightTargets,
+    bright_mix,
+    draw_depths,
+    draw_frame_params,
+    fit_bright_mix,
+    mix_residuals,
+    place_bead,
+    render_frame,
+    stretch_to_uint8,
+)
+from synthetic_data.config import load_config
+from synthetic_data.geometry import make_scene
+from synthetic_data.measure import lag1_autocorrelation, spot_offset
+
+W, H = 480, 320
+
+
+@pytest.fixture
+def cfg():
+    cfg = load_config()
+    cfg["frame"]["width_px"], cfg["frame"]["height_px"] = W, H
+    cfg["compose"]["condenser_na"] = [0.7, 0.7]
+    return cfg
+
+
+def _scene(cfg, xy):
+    xy = np.asarray(xy, dtype=float)
+    return make_scene(cfg, xy, np.arange(1, len(xy) + 1), "test", margin_px=60)
+
+
+def _params(offset_na=0.0, direction=0.0, noise=True):
+    return FrameParams(
+        condenser_na=0.7,
+        offset_na=offset_na,
+        direction_deg=direction,
+        background_adu=1200.0,  # bright cores (+1.9) stay under the 4095 ceiling
+        gradient=(0.0, 0.0),
+        read_noise_adu=5.0 if noise else 0.0,
+        gain_adu_per_count=0.38 if noise else 0.0,
+    )
+
+
+BRIGHT_DEPTH = 1.0
+
+
+def test_touching_beads_stay_two_blobs(cfg, small_library):
+    # Covers AE3: two beads one diameter apart keep separate maxima at their centres.
+    d = 2 / 0.045
+    xy = [(W / 2 - d / 2, H / 2), (W / 2 + d / 2, H / 2)]
+    frame = render_frame(
+        cfg,
+        small_library,
+        _scene(cfg, xy),
+        np.random.default_rng(0),
+        _params(noise=False),
+        depths=np.array([BRIGHT_DEPTH, BRIGHT_DEPTH]),
+    )
+    row = ndi.gaussian_filter(frame.adu.astype(float), 2)[int(H / 2)]
+    for x, _ in xy:
+        window = row[int(x) - 8 : int(x) + 9]
+        assert window.max() > row[int(W / 2)] * 1.05  # each centre beats the contact point
+        assert abs(int(np.argmax(window)) - 8) <= 3
+
+
+def test_same_seed_gives_identical_frames(cfg, small_library):
+    scene = _scene(cfg, [(120.0, 100.0), (300.0, 200.0)])
+    a = render_frame(cfg, small_library, scene, np.random.default_rng(7))
+    b = render_frame(cfg, small_library, scene, np.random.default_rng(7))
+    np.testing.assert_array_equal(a.png, b.png)
+    np.testing.assert_array_equal(a.adu, b.adu)
+    assert a.params == b.params
+
+
+def test_noise_only_frame_is_spatially_white(cfg, small_library):
+    frame = render_frame(
+        cfg, small_library, _scene(cfg, np.zeros((0, 2))), np.random.default_rng(1), _params()
+    )
+    # The method biases white noise to about -0.02; real camera noise measures about -0.01
+    # the same way (calibration file), so synthetic noise must land there too.
+    assert lag1_autocorrelation(frame.adu.astype(float)) == pytest.approx(-0.015, abs=0.015)
+    assert frame.adu.std() == pytest.approx(math.sqrt(25 + 0.38 * 1200), rel=0.05)
+
+
+def test_bright_cores_saturate_at_the_camera_ceiling(cfg, small_library):
+    params = _params(noise=False)
+    params = FrameParams(**{**params.__dict__, "background_adu": 2000.0})
+    frame = render_frame(
+        cfg,
+        small_library,
+        _scene(cfg, [(W / 2, H / 2)]),
+        np.random.default_rng(0),
+        params,
+        depths=np.array([BRIGHT_DEPTH]),
+    )
+    assert frame.adu.max() == 4095
+
+
+@pytest.mark.parametrize("direction", [0.0, 90.0, 210.0])
+def test_offset_direction_moves_the_spot_toward_it(cfg, small_library, direction):
+    frame = render_frame(
+        cfg,
+        small_library,
+        _scene(cfg, [(W / 2, H / 2)]),
+        np.random.default_rng(2),
+        _params(offset_na=0.2, direction=direction, noise=False),
+        depths=np.array([BRIGHT_DEPTH]),
+    )
+    contrast = frame.adu.astype(float) / 1200.0 - 1
+    dx, dy = spot_offset(contrast, (W / 2, H / 2), 1 / 0.045)
+    assert math.hypot(dx, dy) > 1.0
+    angle = math.degrees(math.atan2(dy, dx)) % 360
+    assert min(abs(angle - direction), 360 - abs(angle - direction)) < 15
+
+
+def test_place_bead_rotates_plus_x_toward_plus_y():
+    spot = np.zeros((21, 21), dtype=np.float32)
+    spot[10, 15] = 1.0  # 5 px along +x
+    canvas = np.zeros((41, 41), dtype=np.float32)
+    place_bead(canvas, spot, 20.0, 20.0, 90.0)
+    y, x = np.unravel_index(np.argmax(canvas), canvas.shape)
+    assert (x, y) == (20, 25)
+
+
+def test_eight_bit_output_matches_the_real_conversion():
+    rng = np.random.default_rng(3)
+    raw = rng.integers(900, 4096, size=(50, 60)).astype(np.uint16)
+    expected = cv2.normalize(raw, None, 0, 255, cv2.NORM_MINMAX).astype("uint8")
+    out = stretch_to_uint8(raw)
+    np.testing.assert_array_equal(out, expected)
+    assert out.min() == 0 and out.max() == 255
+
+
+def test_depth_outside_library_raises(cfg, small_library):
+    with pytest.raises(ValueError, match="outside the library range"):
+        render_frame(
+            cfg,
+            small_library,
+            _scene(cfg, [(100.0, 100.0)]),
+            np.random.default_rng(0),
+            _params(),
+            depths=np.array([2.0]),
+        )
+
+
+def test_frame_holds_all_classes_and_records_metadata(cfg, small_library):
+    xy = [(60.0 + 70 * i, 80.0 + 120 * j) for i in range(6) for j in range(2)]
+    cfg["compose"]["class_mix"] = {"bright": 1, "faint": 1, "dark": 1}
+    frame = render_frame(cfg, small_library, _scene(cfg, xy), np.random.default_rng(5))
+    beads = frame.beads
+    assert len(beads["id"]) == len(xy)
+    for key in ("depth_um", "visibility", "class", "in_frame", "near_edge"):
+        assert len(beads[key]) == len(xy)
+    assert {"bright", "dark"} <= set(beads["class"])
+
+
+def test_optical_classes_exclude_the_caustic(small_library):
+    rule = AppearanceRule.from_config(load_config())
+    classes = optical_classes(small_library, rule, max_centre_contrast=0.5)
+    c = small_library.images.shape[-1] // 2
+    too_bright = small_library.images[:, :, :, c, c] - 1 > 1.0
+    assert np.all(classes[too_bright] == "")
+
+
+def _known_mix_case(caps=None):
+    """6 depths (the last dark, off the support) x 3 offsets, with shifts (one unmeasurable),
+    centre contrasts and radial profiles that differ by depth and offset, and the targets a
+    known mix produces."""
+    shifts = np.array(
+        [[0.2, 1.0, 2.0], [0.5, 4.0, 7.0], [0.1, 0.6, np.nan], [0.3, 2.5, 5.0], [0.0, 1.5, 3.5]]
+    )
+    centres = np.array(
+        [[0.3, 0.3, 0.3], [1.2, 1.1, 1.0], [1.6, 1.5, 1.5], [0.6, 0.6, 0.5], [0.9, 0.9, 0.8]]
+    )
+    r = np.arange(12.0)
+    profiles = np.array(
+        [
+            [c * np.exp(-r / (3 + z)) - 0.1 * b * r / 12 for b, c in enumerate(row)]
+            for z, row in enumerate(centres)
+        ]
+    )
+    classes = np.full((6, 1, 3), BRIGHT, dtype=object)
+    classes[5] = DARK
+    shifts6 = np.vstack([shifts, np.full((1, 3), np.nan)])[:, None, :]
+    centres6 = np.vstack([centres, np.full((1, 3), -0.4)])[:, None, :]
+    profiles6 = np.vstack([profiles, np.zeros((1, 3, 12))])
+    w = np.array([0.1, 0.2, 0.3, 0.15, 0.25])[:, None] * np.array([0.5, 0.3, 0.2])[None, :]
+    ok = np.isfinite(shifts)
+    xs, xc = np.array([0.4, 1.2, 3.0]), np.array([0.5, 0.95, 1.3])
+    ts = [(w * (ok & (np.nan_to_num(shifts, nan=np.inf) <= x))).sum() / (w * ok).sum() for x in xs]
+    caps_ = np.array([np.inf]) if caps is None else np.asarray(caps)
+    tc = [np.mean([(w * (np.minimum(centres, cap) <= x)).sum() for cap in caps_]) for x in xc]
+    targets = BrightTargets(
+        spot_offset_px={f"p{100 * q:.6g}": x for q, x in zip(ts, xs)},
+        centre_contrast={f"p{100 * q:.6g}": x for q, x in zip(tc, xc)},
+        profile=np.mean(
+            [np.einsum("zbr,zb->r", np.minimum(profiles, cap), w) for cap in caps_], axis=0
+        ),
+    )
+    return classes, centres6, shifts6, profiles6, targets
+
+
+def test_fit_bright_mix_reproduces_the_statistics_of_a_known_mix():
+    classes, centres, shifts, profiles, targets = _known_mix_case()
+    mix = fit_bright_mix(classes, centres, shifts, profiles, 0, targets)
+    assert mix.depth_weights[5] == 0.0  # off the support: never bright
+    assert mix.depth_weights.sum() == pytest.approx(1.0)
+    assert mix.offset_weights.sum() == pytest.approx(1.0)
+    assert np.all(mix.depth_weights >= 0) and np.all(mix.offset_weights >= 0)
+    res = mix_residuals(mix, classes, centres, shifts, profiles, 0, targets)
+    assert res["spot_offset_cdf"] < 0.01 and res["centre_contrast_cdf"] < 0.01
+    assert res["profile_rms"] < 0.005
+
+
+def test_fit_models_the_camera_clip_the_real_targets_were_measured_under():
+    caps = np.array([0.8, 1.2])  # ceiling / background - 1 for two backgrounds
+    classes, centres, shifts, profiles, targets = _known_mix_case(caps)
+    clipped = fit_bright_mix(classes, centres, shifts, profiles, 0, targets, caps)
+    res = mix_residuals(clipped, classes, centres, shifts, profiles, 0, targets, caps)
+    assert res["centre_contrast_cdf"] < 0.01 and res["profile_rms"] < 0.005
+    # Ignoring the clip, the same targets can't be met as well.
+    unclipped = fit_bright_mix(classes, centres, shifts, profiles, 0, targets)
+    res_u = mix_residuals(unclipped, classes, centres, shifts, profiles, 0, targets, caps)
+    assert (
+        res_u["centre_contrast_cdf"] + res_u["profile_rms"]
+        > res["centre_contrast_cdf"] + res["profile_rms"]
+    )
+
+
+def test_mix_residuals_flag_a_wrong_mix():
+    classes, centres, shifts, profiles, targets = _known_mix_case()
+    wrong = BrightMix(
+        depth_weights=np.array([0, 0, 1.0, 0, 0, 0]), offset_weights=np.array([0, 0, 1.0])
+    )
+    res = mix_residuals(wrong, classes, centres, shifts, profiles, 0, targets)
+    assert res["centre_contrast_cdf"] > 0.3 and res["profile_rms"] > 0.1
+
+
+def test_bright_depths_follow_the_weights_and_other_classes_stay_uniform(small_library):
+    rule = AppearanceRule.from_config(load_config())
+    classes = optical_classes(small_library, rule, max_centre_contrast=10.0)
+    column = classes[:, 0, 0]
+    bright, dark = np.flatnonzero(column == BRIGHT), np.flatnonzero(column == DARK)
+    assert len(bright) >= 2 and len(dark) >= 2
+    weights = np.zeros(len(column))
+    weights[bright[0]] = 1.0  # all bright beads at one depth
+    depths, drawn = draw_depths(
+        classes,
+        small_library,
+        0,
+        0,
+        {BRIGHT: 0.5, DARK: 0.5},
+        2000,
+        np.random.default_rng(0),
+        weights,
+    )
+    z = np.asarray(small_library.spec.depths_um)
+    step = z[1] - z[0]
+    assert np.all(np.abs(depths[drawn == BRIGHT] - z[bright[0]]) <= 0.5 * step + 1e-9)
+    nearest = np.abs(depths[drawn == DARK][:, None] - z[dark][None, :]).argmin(axis=1)
+    assert len(np.unique(nearest)) == len(dark)  # dark depths: spread over every dark bin
+
+
+def test_depth_jitter_never_blends_into_another_class_or_the_caustic(small_library):
+    # lookup interpolates between the two bins around a depth; both must be of the drawn
+    # class, or the bead takes an appearance (e.g. the excluded caustic) never chosen.
+    rule = AppearanceRule.from_config(load_config())
+    classes = optical_classes(small_library, rule, max_centre_contrast=0.5)
+    column = classes[:, 0, 0]
+    assert np.any(column == "")  # this cap excludes some bright (caustic) bins
+    z = np.asarray(small_library.spec.depths_um)
+    mix = {BRIGHT: 0.5, DARK: 0.25, "faint": 0.25}
+    depths, drawn = draw_depths(classes, small_library, 0, 0, mix, 5000, np.random.default_rng(1))
+    lo = np.clip(np.searchsorted(z, depths, side="right") - 1, 0, len(z) - 1)
+    hi = np.clip(lo + 1, 0, len(z) - 1)
+    on_bin = np.isclose(depths, z[lo])
+    assert np.all(column[lo] == drawn)  # the bin at or below each depth
+    assert np.all(on_bin | (column[hi] == drawn))  # and the bin above, unless exactly on a bin
+
+
+def test_drawn_offsets_follow_the_fitted_weights_and_the_fit_is_cached(cfg, small_library):
+    rule = AppearanceRule.from_config(cfg)
+    classes = optical_classes(small_library, rule, cfg["compose"]["max_centre_contrast"])
+    a = small_library.spec.condenser_nas.index(0.7)
+    mix = bright_mix(cfg, small_library, classes, a)
+    assert bright_mix(cfg, small_library, classes, a) is mix
+    rng = np.random.default_rng(0)
+    drawn = [draw_frame_params(cfg, small_library, rng, classes).offset_na for _ in range(2000)]
+    freq = [np.mean(np.isclose(drawn, o)) for o in small_library.spec.offsets_na]
+    np.testing.assert_allclose(freq, mix.offset_weights, atol=0.04)

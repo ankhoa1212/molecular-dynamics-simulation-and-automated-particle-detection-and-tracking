@@ -1,0 +1,196 @@
+# Synthetic brightfield training-data generator (see README.md).
+# Every range is [min, max]. Relative paths resolve against this file's directory.
+
+scale:
+  # Measured in PR #62: UPLXAPO100XO 100x objective onto a SONY IMX428 (4.5 um pixels),
+  # binning 1, 1x camera adapter assumed. A 2 um bead is 44.4 px across.
+  pixel_um: 0.045
+
+frame:
+  # Real recordings are 3200x2200 from a 12-bit camera, saved as 16-bit TIFF.
+  width_px: 3200
+  height_px: 2200
+  bit_depth: 12
+
+optics:
+  objective_na: 1.45          # UPLXAPO100XO oil objective
+  n_particle: 1.59            # polystyrene
+  n_medium: 1.33              # beads sit in aqueous buffer
+  bead_radius_um: 1.0         # 2 um beads
+  # Light scattered into water travels at most at NA = n_medium; the angular-spectrum
+  # formula is singular exactly there, so collection stops at 0.98 x n_medium (about 1.30),
+  # the same factor as verification/render_brightfield.py's MIE_MAX_NA_FRACTION.
+  collection_na_fraction: 0.98
+  # White LED; flat band until the lab supplies the spectrum (#63 Unknowns).
+  wavelength_band_um: [0.50, 0.65]
+  wavelength_samples: 4
+  # Gaussian blur (px) on every bead image, for what the scalar Mie model omits: spherical
+  # aberration from imaging water through an oil objective, plus camera blur. Without it
+  # beads show sharp edge fringes real ones lack. 5 px fits real bright beads best
+  # (fit-appearance: spot offset and centre contrast distributions plus the isolated mean
+  # profile; score 0.111 at condenser NA 0.25, next 4 px at NA 0.4, 0.125; 2026-11-25).
+  aberration_blur_px: 5.0
+
+labels:
+  # Real labels in data/2um-coco-merged/annotations.json are fixed 40x40 px boxes.
+  box_px: 40
+  # Beads at or above this visibility (peak |contrast| / noise sigma) get a label (R19).
+  # Stand-in: the verified 80% crops hold no faint beads (reviewers labeled everything, the
+  # faintest at 22.6 noise sigmas), so they leave any cut from 1.5 to ~22 equally good
+  # (pilot-calibrate, 2026-11-25). The reviewers' faint-bead rule is still open (#63).
+  visibility_threshold: 3.0
+
+library:
+  # Partially coherent bead images (synthetic_data/library.py). Depth is the focal plane
+  # minus the bead centre (um, positive toward the objective). Bright-centred beads sit near
+  # 0 to +1 um and +2 to +3 um, faint ones between, dark-centred ones below 0.
+  depth_um: [-2.5, 3.0]
+  depth_step_um: 0.1
+  # Real bright beads fit best at condenser NA 0.25-0.4 (fit-appearance: profile RMS
+  # 0.026-0.033; 0.48 and above score worse). The grid spans that fit with room on both
+  # sides; the lab's value is unknown (#63).
+  condenser_na: [0.25, 0.32, 0.4, 0.48, 0.55, 0.7]
+  # Off-axis illumination, NA units along +x (multiples of tilt_spacing_na). 0.2 NA moves
+  # the spot 4-12 px at bright-centred depths, covering the real 1.5 px median.
+  offsets_na: [0.0, 0.05, 0.1, 0.15, 0.2]
+  tilt_spacing_na: 0.05       # adjacent directions shift a 2.5 um defocused image ~2 px
+  # 768 px (34.6 um) keeps field truncation under 2% RMS at every depth (512 px: 3.3%).
+  canvas_px: 768
+  crop_px: 177                # 4 bead diameters, odd so the bead sits on a pixel
+  file: output/library/bead-2um.npz
+
+compose:
+  # Frame composition (synthetic_data/compose.py). Real values from calibration/real-2um.yaml
+  # (label-free measurements on 11 train/val videos, 110 frames).
+  condenser_na: [0.25, 0.32]        # best fits at 5 px blur (fit-appearance 0.111, 0.158)
+  # Appearance mix per frame. Real frames are 98% bright; their faint and dark detections are
+  # mostly noise and debris, not defocused beads, so the synthetic defocused beads (dark or
+  # faint with a light fringe) can't be checked against real ones. Training stays near the
+  # real mix and keeps a small share of them for robustness (decided 2026-11-25, #63).
+  class_mix: {bright: 0.9, faint: 0.05, dark: 0.05}
+  max_centre_contrast: 1.8          # real centre contrast p99 is 1.76; brighter is the caustic
+  # Bright beads' depths and the per-frame illumination offset are not configured: they are
+  # fitted (compose.py fit_bright_mix) so that, pooled over frames, the spot offset and
+  # centre contrast distributions and the mean radial profile of the real bright beads in
+  # measure.calibration_file come out.
+  # Real bead-free level p5-p95 is 1312-2311 ADU, but exposure tracks the beads: in 9 of 11
+  # videos the brightest beads (p95 centre contrast) peak at 0.9-1.14 of the 4095 ceiling;
+  # higher backgrounds only come with dimmer-focused beads. Bright beads here are pooled over
+  # depths (p95 contrast 1.58), so the top is 1.14 x 4095 / 2.58 = 1810 ADU; above it frames
+  # would saturate far more than real ones (real median 0.4%, max 9% of pixels).
+  background_adu: [1250, 1810]
+  illumination_gradient: 0.05       # up to +-5% across the frame (real local background varies)
+  # Camera noise: variance = read^2 + gain x level, fitted across 110 real frames at
+  # 1300-2300 ADU (calibration noise_model): read 13.0 ADU, gain 0.289; sigma 26 ADU at 1730.
+  read_noise_adu: 13.0
+  gain_adu_per_count: 0.289
+
+sequence:
+  # Tracked sequences (synthetic_data/sequence.py). Depth walks within this range: it spans
+  # bright (0 to +0.9 um), faint and dark-centred (below 0) appearances and stops short of
+  # the +1.0 to +1.9 um caustic, where beads at condenser NA 0.32-0.48 get far brighter
+  # than any real bead.
+  depth_um: [-1.5, 0.9]
+  # Vertical diffusion relative to lateral: beads near the coverslip are hindered more
+  # across the wall than along it (about half, by the Faxen/Brenner corrections near 1 radius).
+  vertical_diffusion_fraction: 0.5
+
+geometry:
+  # Where bead positions come from (synthetic_data/geometry.py): lammps, seeded or both.
+  source: both
+  lammps_share: 0.7                 # with source both: fraction of frames from LAMMPS
+  lammps_glob: "lammps/scene_*.lammpstrj"   # under output_dir (lammps-scenes writes there)
+  # Random sequential addition jams near 0.55; denser scenes come from LAMMPS.
+  seeded_area_fraction: [0.03, 0.5]
+
+appearance:
+  # One appearance-class rule for real and synthetic beads (synthetic_data/appearance.py).
+  background_sigma_diameters: 3.0   # local background: Gaussian blur of 3 bead diameters
+  centre_contrast_threshold: 0.02   # |mean (I - B) / B within R/3| below this: faint
+  faint_visibility: 3.0             # peak |I - B| / noise below this: faint
+  # Detections weaker than this are noise: pure-noise maxima reach 1.0-1.5, the faintest
+  # real beads (1st percentile) 4.2.
+  min_visibility: 2.0
+
+measure:
+  frames_per_video: 10              # evenly spaced pages per video, each with its successor
+  calibration_file: calibration/real-2um.yaml
+
+lammps:
+  # Dedicated scene runs (lammps/scene.in, synthetic_data/lammps_runs.py). Lengths are in
+  # bead diameters (2 um), energies in kT.
+  binary: null                # null: $LAMMPS_BINARY, else lmp on PATH
+  lattice_spacing: 1.08       # real crystal spacing: 47.96 px / 44.4 px per bead
+  pair_sigma: 0.962           # LJ minimum 2^(1/6) x 0.962 = 1.08 diameters
+  pair_cutoff: 2.5
+  epsilon: 2.0                # attraction depth; tuned so NN spacing matches real (U12)
+  temperature: 1.0
+  gamma: 1.0                  # D = temperature / gamma
+  box_margin_sigma: 4.0       # periodic box exceeds the 72x50 window by this much
+  dt_equil: 1.0e-4
+  equil_diffusion_sigma2: 20.0  # equilibrate until D t = 20 (RMS step about 9 diameters)
+  dt: 1.25e-5                 # production step: RMS step per dt is 0.005 diameters
+  # Median per-frame displacement of free beads: measured 8.5 px on isolated beads (no
+  # neighbour within 2 diameters) across 11 train/val videos (calibration file). Stokes-
+  # Einstein for a 2 um bead in water at 25 C over 321 ms gives 10.4 px; wall drag lowers it.
+  frame_displacement_px: 8.5
+  # Real frames hold 683-2,836 detected beads (5th-95th percentile), area fraction about
+  # 0.15-0.5; the detector undercounts dense packing, so the densest are nearer 0.6. Above
+  # about 0.7 these monodisperse beads crystallize, which real frames never show.
+  area_fractions: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+
+verified:
+  # Human-verified labels (2026-11-25, RESULTS.zip). Both videos are evaluation only:
+  # removed from every training group and never measured or tuned on (R18).
+  dir: ../data/2um-human-verified
+  evaluation_experiments:
+    - "NaCl + 2um PS + Au Cit 100%"     # higher-concentration 100% Redo: full frames, scored
+    - "2um PS + Au Cit + NaCl 80%"      # higher-concentration 80%: crops set the threshold
+  full_frames:
+    # The RESULTS.zip folder names this "100 percent data"; its 100short.tif is actually the
+    # 80% video, but the CSV matches only the 100% Redo recording (checked 2026-11-25).
+    csv: "100 percent data/ground_truth_100.csv"
+    experiment: "NaCl + 2um PS + Au Cit 100%"
+  crops:
+    # Crop origins found by template-matching the crop TIFFs against the raw recording;
+    # crop slice k is video frame 10 k.
+    - csv: "lower 80 percent data/ground truth.csv"
+      experiment: "2um PS + Au Cit + NaCl 80%"
+      origin_px: [0, 1384]
+      size_px: [538, 568]
+      frame_stride: 10
+    - csv: "top middle 80 percent data/ground truth.csv"
+      experiment: "2um PS + Au Cit + NaCl 80%"
+      origin_px: [1216, 339]
+      size_px: [590, 398]
+      frame_stride: 10
+
+pilot:
+  # Pilot kit (synthetic_data/pilot.py): groups R, A, L, S; scored on the verified 100% Redo.
+  output_dir: output/pilot
+  match_distance_diameters: 0.5     # a prediction matches a verified bead within 22 px
+  synthetic_run: pilot
+  synthetic_frames: 540             # as many as the real training frames (9 videos x 60)
+  seeds: [1, 2, 3]
+  # Group A's RF-DETR aug_config (albumentations names): the base flips plus photometric
+  # changes spanning the real videos' 20-100% light levels and noise.
+  augmentation:
+    HorizontalFlip: {p: 0.5}
+    VerticalFlip: {p: 0.5}
+    RandomBrightnessContrast: {brightness_limit: 0.3, contrast_limit: 0.3, p: 0.8}
+    RandomGamma: {gamma_limit: [60, 160], p: 0.5}
+    GaussNoise: {std_range: [0.02, 0.1], p: 0.5}
+    GaussianBlur: {blur_limit: [3, 7], p: 0.3}
+
+paths:
+  data_root: ../data
+  # Raw 16-bit Micro-Manager recordings (12-bit camera values).
+  raw_video_dirs:
+    - ../data/2um-automatic-particle-detection-lodestar-data/2 um Higher Concentration
+    - ../data/2um-automatic-particle-detection-lodestar-data/2 um Lower Concentration
+  coco_annotations: ../data/2um-coco-merged/annotations.json
+  rf_detr_config: ../rf-detr/config.yaml
+  lammps_parser_dir: ../lammps-scripts
+
+output_dir: output
+seed: 0
