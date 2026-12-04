@@ -9,7 +9,12 @@ verified videos) so every comparison changes one thing:
 - ``L``: R plus a box for every label-free bead at or above the visibility threshold with
   no LodeSTAR box within half a diameter (corrected faint-bead labels, R19);
 - ``S``: L's real frames plus synthetic frames, so faint beads never get contradictory
-  supervision.
+  supervision. S trains for proportionally fewer epochs, so every group gets the same
+  number of optimizer steps: R and A were still improving at the epoch cap, so extra
+  steps alone would otherwise count as a gain from the synthetic frames.
+
+L and S pick their best checkpoint against validation frames that carry L's added
+labels too; corrected validation labels are part of the label-fix treatment.
 
 Scoring matches predictions on the 100% Redo frames to the verified centres within
 half a diameter and reports recall per appearance class (the same label-free rule as
@@ -420,13 +425,32 @@ def write_group(
     return root
 
 
+def rf_detr_base_config(cfg: dict) -> dict:
+    with open(resolve_path(cfg, "paths.rf_detr_config"), encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def step_matched_training(cfg: dict, real_train_images: int, group_train_images: int) -> dict:
+    """Epochs and early-stopping patience that give a group with ``group_train_images``
+    training images as many optimizer steps as the real-only groups.
+
+    RF-DETR's learning rate is constant over the pilot's epochs (step drop at epoch 100, no
+    warmup), so scaling epochs alone matches the steps.
+    """
+    training = rf_detr_base_config(cfg)["training"]
+    scale = real_train_images / group_train_images
+    return {
+        "epochs": max(1, round(training["epochs"] * scale)),
+        "early_stopping_patience": max(1, round(training["early_stopping_patience"] * scale)),
+    }
+
+
 def write_rf_detr_configs(cfg: dict, group: str, root: Path, overrides: dict) -> list[Path]:
     """One complete ``rf-detr/config.yaml`` copy per seed, with this group's overrides.
 
     Run from ``rf-detr/``: ``uv run python train.py --config <path>``.
     """
-    with open(resolve_path(cfg, "paths.rf_detr_config"), encoding="utf-8") as fh:
-        base = yaml.safe_load(fh)
+    base = rf_detr_base_config(cfg)
     paths = []
     for seed in get(cfg, "pilot.seeds"):
         merged = json.loads(json.dumps(base))
@@ -526,9 +550,13 @@ def build_groups(
             "train": experiments["train"] + [experiment_name(synthetic_run)],
             "val": experiments["val"],
         }
-        write_group(cfg, "S", real_l + synthetic, exp_s)
+        real_train = sum(1 for _, name, _ in real_l if matching_experiment(name, exp_s["train"]))
+        s_training = step_matched_training(cfg, real_train, real_train + len(synthetic))
+        write_group(cfg, "S", real_l + synthetic, exp_s, s_training)
         counts.update(
-            S=counts["L"] + sum(len(b) for _, _, b in synthetic), synthetic_images=len(synthetic)
+            S=counts["L"] + sum(len(b) for _, _, b in synthetic),
+            synthetic_images=len(synthetic),
+            S_training=s_training,
         )
     write_overlays(cfg, real_l, added, pilot_dir(cfg) / "L" / "overlays")
     return counts
@@ -644,11 +672,19 @@ def _summary(runs: list[dict], key: str) -> tuple[float, float]:
     )
 
 
-def _outcome(stats: dict[str, tuple[float, float]]) -> str:
+Stats = dict[str, tuple[float, float]]
+
+
+def _beats(stats: Stats, a: str, b: str) -> bool:
+    """Group ``a``'s mean exceeds ``b``'s by more than the larger seed spread."""
+    (ma, sa), (mb, sb) = stats[a], stats[b]
+    spreads = [v for v in (sa, sb) if np.isfinite(v)]
+    return bool(spreads and ma - mb > max(spreads))
+
+
+def _outcome(stats: Stats) -> str:
     def beats(a: str, b: str) -> bool:
-        (ma, sa), (mb, sb) = stats[a], stats[b]
-        spreads = [v for v in (sa, sb) if np.isfinite(v)]
-        return bool(spreads and ma - mb > max(spreads))
+        return _beats(stats, a, b)
 
     def ties(a: str, b: str) -> bool:
         return not beats(a, b) and not beats(b, a)
@@ -661,14 +697,14 @@ def _outcome(stats: dict[str, tuple[float, float]]) -> str:
             "A, L and S"
         )
     if beats("S", "L") and beats("S", "A"):
-        return "S > L, A: synthetic frames add more than label fixes; continue (#65, #69)"
+        return "S > L, A: synthetic frames add more than label fixes or augmentation"
     if beats("S", "L") and beats("A", "S"):
         return "S > L but A > S: synthetic frames help over label fixes; augmentation more"
     if beats("S", "L") and ties("S", "A"):
         return "S > L, S = A: synthetic frames help over label fixes, as much as augmentation"
     if ties("S", "L") and beats("A", "L") and beats("A", "S"):
         return "A > S = L: augmentation helps; synthetic frames add nothing over label fixes"
-    if ties("S", "L") and beats("L", "A"):
+    if ties("S", "L") and beats("L", "A") and beats("S", "A"):
         return "S = L > A: the gain comes from fixing labels; prioritize label correction"
     if beats("L", "S"):
         return "S < L: synthetic frames hurt; check the realism report for the gap"
@@ -712,19 +748,47 @@ def prediction_files(directory: Path) -> list[tuple[str, int, Path]]:
     return [(g, k, p) for (g, k), p in sorted(found.items(), key=lambda kv: (kv[0][0], kv[0][1]))]
 
 
+def _gate(rare: Stats, f1: Stats) -> dict:
+    """The go/no-go rule (R22 plus the success criteria): S beats A on faint + dark recall
+    beyond seed spread, and S's F1 is not below A's beyond seed spread."""
+    if not all(np.isfinite(s[g][1]) for s in (rare, f1) for g in ("S", "A")):
+        return {
+            "go": None,
+            "outcome": "undetermined: gaps count only beyond seed spread; train at least two "
+            "seeds of A and S",
+        }
+    rare_ok = _beats(rare, "S", "A")
+    f1_ok = not _beats(f1, "A", "S")
+    if rare_ok and f1_ok:
+        outcome = "go: S beats A on faint + dark recall without losing F1; continue (#65, #69)"
+    elif rare_ok:
+        outcome = "no-go: S beats A on faint + dark recall but loses F1"
+    else:
+        outcome = "no-go: S doesn't beat A on faint + dark recall"
+    return {
+        "go": rare_ok and f1_ok,
+        "rare_recall_beats_A": rare_ok,
+        "f1_not_below_A": f1_ok,
+        "outcome": outcome,
+    }
+
+
 def verdict(results: dict[str, list[dict]]) -> dict:
     """Compare groups; a gap counts only beyond seed spread.
 
-    Primary: overall F1 on the verified frames (the requirements' success criterion).
-    Secondary: faint + dark ("rare") recall, where synthetic frames should help most; real
-    faint and dark beads are under 2% of beads, so its sample size is reported with it.
+    The go/no-go gate (``gate``, and ``outcome``) is R22: S must beat A on faint + dark
+    ("rare") recall, where synthetic frames should help most, and must not lose F1 to A.
+    Real faint and dark beads are under 2% of beads, so their sample size is reported with
+    it. ``f1`` and ``rare_recall`` each describe the full S, L, A ordering, which tells
+    whether a gain comes from the synthetic frames or from L's label fixes.
     """
     missing = [g for g in ("A", "L", "S") if g not in results]
     if missing:
         raise ValueError(f"verdict needs groups A, L and S; missing {missing}")
     out = {}
+    stats_by_key = {}
     for key in ("f1", "rare_recall"):
-        stats = {g: _summary(runs, key) for g, runs in results.items()}
+        stats = stats_by_key[key] = {g: _summary(runs, key) for g, runs in results.items()}
         out[key] = {
             "by_group": {
                 g: {"mean": m, "spread": s, "seeds": len(results[g])} for g, (m, s) in stats.items()
@@ -734,5 +798,6 @@ def verdict(results: dict[str, list[dict]]) -> dict:
     first = next(iter(results["S"]), {})
     n_truth = first.get("n_truth", {})
     out["rare_beads_scored"] = int(n_truth.get(FAINT, 0) + n_truth.get(DARK, 0))
-    out["outcome"] = out["f1"]["outcome"]
+    out["gate"] = _gate(stats_by_key["rare_recall"], stats_by_key["f1"])
+    out["outcome"] = out["gate"]["outcome"]
     return out

@@ -268,6 +268,7 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
         "images": 2,
         "S": 6,
         "synthetic_images": 1,
+        "S_training": counts["S_training"],
     }
     group = {}
     for g in ("R", "A", "L", "S"):
@@ -283,6 +284,21 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
         assert group["A"][key] == group["R"][key]
     a_cfg = yaml.safe_load((pilot.pilot_dir(cfg) / "A" / "rf_detr_overrides.yaml").read_text())
     assert a_cfg["training"]["aug_config"] == cfg["pilot"]["augmentation"]
+
+    # S trains on 2 images (1 real, 1 synthetic) to the others' 1, so it gets half the
+    # epochs and patience: the same number of optimizer steps.
+    base = pilot.rf_detr_base_config(cfg)["training"]
+    matched = {
+        "epochs": round(base["epochs"] / 2),
+        "early_stopping_patience": round(base["early_stopping_patience"] / 2),
+    }
+    assert counts["S_training"] == matched
+    for g, want in (("R", base), ("L", base), ("S", matched)):
+        seed_cfg = yaml.safe_load(
+            (pilot.pilot_dir(cfg) / g / "rf_detr_config_seed1.yaml").read_text()
+        )
+        for key in ("epochs", "early_stopping_patience"):
+            assert seed_cfg["training"][key] == want[key], (g, key)
 
     # Group S never takes frames labeled under other inputs, or fewer frames than configured;
     # a refused build writes nothing, so L is never rebuilt beside a stale S.
@@ -375,33 +391,70 @@ def test_verdict_outcomes_on_f1():
             "S": _runs([0.70, 0.71, 0.72]),
         }
     )
-    assert out["outcome"].startswith("S > L, A") and out["rare_beads_scored"] == 5
+    assert out["f1"]["outcome"].startswith("S > L, A") and out["rare_beads_scored"] == 5
     assert verdict(
         {
             "A": _runs([0.40, 0.41, 0.42]),
             "L": _runs([0.60, 0.62, 0.64]),
             "S": _runs([0.61, 0.63, 0.65]),
         }
-    )["outcome"].startswith("S = L > A")
+    )["f1"]["outcome"].startswith("S = L > A")
     assert verdict(
         {"A": _runs([0.5, 0.6, 0.7]), "L": _runs([0.5, 0.6, 0.7]), "S": _runs([0.55, 0.65, 0.75])}
-    )["outcome"].startswith("S = L = A")
+    )["f1"]["outcome"].startswith("S = L = A")
     assert verdict(
         {
             "A": _runs([0.70, 0.71, 0.72]),
             "L": _runs([0.70, 0.71, 0.72]),
             "S": _runs([0.40, 0.41, 0.42]),
         }
-    )["outcome"].startswith("S < L")
+    )["f1"]["outcome"].startswith("S < L")
     assert verdict(
         {
             "A": _runs([0.80, 0.81, 0.82]),
             "L": _runs([0.40, 0.41, 0.42]),
             "S": _runs([0.60, 0.61, 0.62]),
         }
-    )["outcome"].startswith("S > L but A > S")
+    )["f1"]["outcome"].startswith("S > L but A > S")
     with pytest.raises(ValueError, match="missing"):
         verdict({"A": _runs([0.1])})
+
+
+def test_s_equals_l_over_a_needs_s_to_beat_a():
+    # S ties L and L beats A, but S's wide spread ties it with A too: not "S = L > A".
+    out = verdict(
+        {
+            "A": _runs([0.40, 0.41, 0.42]),
+            "L": _runs([0.60, 0.61, 0.62]),
+            "S": _runs([0.30, 0.60, 0.90]),
+        }
+    )
+    assert out["f1"]["outcome"].startswith("mixed")
+
+
+def test_gate_needs_rare_recall_over_a_without_losing_f1():
+    def gate(f1_a, f1_s, rare_a, rare_s):
+        l_runs = _runs([0.5, 0.51, 0.52], rare=[0.1, 0.11, 0.12])
+        return verdict({"A": _runs(f1_a, rare=rare_a), "L": l_runs, "S": _runs(f1_s, rare=rare_s)})
+
+    same = [0.60, 0.61, 0.62]
+    low, high = [0.10, 0.11, 0.12], [0.50, 0.51, 0.52]
+    # S wins on faint + dark recall and keeps F1: go, whatever F1 alone would say.
+    out = gate(same, same, low, high)
+    assert out["gate"]["go"] is True and out["outcome"].startswith("go")
+    assert out["f1"]["outcome"].startswith("S > L, S = A")
+    # S wins on F1 alone: no-go, since R22 gates on faint + dark recall.
+    out = gate(low, high, same, same)
+    assert out["gate"]["go"] is False and out["outcome"].startswith("no-go: S doesn't beat A")
+    # S wins on faint + dark recall but loses F1 beyond spread: no-go.
+    out = gate(high, low, low, high)
+    assert out["gate"] == {
+        "go": False,
+        "rare_recall_beats_A": True,
+        "f1_not_below_A": False,
+        "outcome": out["outcome"],
+    }
+    assert out["outcome"].startswith("no-go: S beats A on faint + dark recall but loses F1")
 
 
 def test_clean_orderings_never_read_as_mixed():
@@ -412,7 +465,7 @@ def test_clean_orderings_never_read_as_mixed():
             "L": _runs([0.60, 0.61, 0.62]),
             "S": _runs([0.60, 0.61, 0.62]),
         }
-    )["outcome"].startswith("A > S = L")
+    )["f1"]["outcome"].startswith("A > S = L")
     # S beats L and ties A: synthetic frames help over label fixes, as much as augmentation.
     assert verdict(
         {
@@ -420,7 +473,7 @@ def test_clean_orderings_never_read_as_mixed():
             "L": _runs([0.50, 0.51, 0.52]),
             "S": _runs([0.70, 0.71, 0.72]),
         }
-    )["outcome"].startswith("S > L, S = A")
+    )["f1"]["outcome"].startswith("S > L, S = A")
 
 
 def test_prediction_files_take_only_group_seed_csvs(tmp_path):
