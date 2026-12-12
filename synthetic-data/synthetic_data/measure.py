@@ -492,7 +492,8 @@ def run_measurements(cfg: dict, experiments: list[str] | None = None, log=print)
             stats.append(frame_statistics(frame, rule, saturation, following))
         sources.append(f"{path.name} pages {pages.tolist()}")
         log(
-            f"{experiment}: {len(pages)} frames, {sum(s.n_beads for s in stats[-len(pages):])} beads"
+            f"{experiment}: {len(pages)} frames, "
+            f"{sum(s.n_beads for s in stats[-len(pages):])} beads"
         )
     record = aggregate(stats, rule, sources)
     record["_rule"] = {

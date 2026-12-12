@@ -10,9 +10,10 @@ verified videos) so every comparison changes one thing:
   no LodeSTAR box within half a diameter and a dark ring all the way round (corrected
   faint-bead labels, R19);
 - ``S``: L's real frames plus synthetic frames, so faint beads never get contradictory
-  supervision, with the same augmentation. S trains for proportionally fewer epochs, so every group gets the same
-  number of optimizer steps: R and A were still improving at the epoch cap, so extra
-  steps alone would otherwise count as a gain from the synthetic frames.
+  supervision, with the same augmentation. S trains for proportionally fewer epochs, so
+  every group gets the same number of optimizer steps: R and A were still improving at
+  the epoch cap, so extra steps alone would otherwise count as a gain from the synthetic
+  frames.
 
 L and S pick their best checkpoint against validation frames that carry L's added
 labels too; corrected validation labels are part of the label-fix treatment.
@@ -431,7 +432,8 @@ def write_group(
     coco = coco_document(f"pilot group {group}", images, [boxes for _, _, boxes in entries])
     (coco_dir / "annotations.json").write_text(json.dumps(coco))
     (root / "yolo" / "data.yaml").write_text(
-        f"path: {(root / 'yolo').resolve()}\ntrain: train/images\nval: valid/images\n\nnames:\n  0: particle\n"
+        f"path: {(root / 'yolo').resolve()}\n"
+        "train: train/images\nval: valid/images\n\nnames:\n  0: particle\n"
     )
     overrides = {
         "dataset": {

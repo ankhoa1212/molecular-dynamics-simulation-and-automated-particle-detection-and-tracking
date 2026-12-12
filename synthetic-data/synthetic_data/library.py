@@ -201,7 +201,8 @@ def build(spec: LibrarySpec, log=None) -> np.ndarray:
                 total[:, a, b] += w[a, b] * stack
             if log and t_i % 50 == 0:
                 log(
-                    f"wavelength {w_i + 1}/{len(spec.wavelengths_um)}, direction {t_i + 1}/{len(tilts)}"
+                    f"wavelength {w_i + 1}/{len(spec.wavelengths_um)}, "
+                    f"direction {t_i + 1}/{len(tilts)}"
                 )
     total /= norm[None, :, :, None, None] * len(spec.wavelengths_um)
     return total.astype(np.float32)

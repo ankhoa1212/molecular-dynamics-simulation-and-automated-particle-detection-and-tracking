@@ -421,14 +421,16 @@ def run_report(
     gen_psd = metrics["psd_mid"].get("generator")
     if gen_psd:
         verdicts.append(
-            f"PSD mid-band {gen_psd['mean']:.3f} vs the 0.85 bar: {'met' if gen_psd['mean'] >= 0.85 else 'not met'}"
+            f"PSD mid-band {gen_psd['mean']:.3f} vs the 0.85 bar: "
+            f"{'met' if gen_psd['mean'] >= 0.85 else 'not met'}"
         )
     if "old renderer" in groups:
         for metric, higher in (("psd_mid", True), ("profile_rms", False)):
             a, b = metrics[metric].get("generator"), metrics[metric].get("old renderer")
             if a and b:
                 verdicts.append(
-                    f"{metric}: generator beats the old renderer beyond seed spread: {beats(a, b, higher)}"
+                    f"{metric}: generator beats the old renderer beyond seed spread: "
+                    f"{beats(a, b, higher)}"
                 )
     real_summary = summarize_set(cfg, real, profile)
     result = {
