@@ -174,10 +174,46 @@ def _has_closed_dark_ring(
     depth = -means[np.isfinite(means)]
     if len(depth) < 4:
         return False
-    sector_noise = noise_rel / np.sqrt(np.pi * (1.3**2 - 0.8**2) * radius**2 / 8)
+    sector_noise = _ring_sector_noise(radius, noise_rel)
     return bool(
         depth.min() > 0 and depth.min() > 0.3 * depth.mean() and depth.mean() > 4 * sector_noise
     )
+
+
+def _ring_sector_noise(radius: float, noise_rel: float) -> float:
+    """Noise of one of eight sector means over the 0.8-1.3 radius annulus."""
+    return noise_rel / np.sqrt(np.pi * (1.3**2 - 0.8**2) * radius**2 / 8)
+
+
+def dark_all_around(
+    frame: np.ndarray,
+    centres: np.ndarray,
+    rule: AppearanceRule,
+    noise: float | None = None,
+    background: np.ndarray | None = None,
+) -> np.ndarray:
+    """Per centre: is every sector of its ring (0.8-1.3 radii) darker than the background?
+
+    Each in-frame sector of eight must sit more than two sector-noise sigmas below the local
+    background, and at least six must be in frame. This is stricter than ``find_beads``'s
+    plateau checks, for deciding which unlabeled detections become training labels. The
+    plateau beside a bright bead, and the hollow between two, are dark only toward their
+    neighbours; debris and smudges have no ring. Beads in focus and faint defocused beads
+    both pass. On the verified 80% crops, 93% of the detections that pass are reviewer-
+    labeled beads (164 of 176), against 70% of all unlabeled detections.
+    """
+    frame = frame.astype(np.float32)
+    noise = noise_sigma(frame) if noise is None else noise
+    background = local_background(frame, rule) if background is None else background
+    contrast = frame / background - 1.0
+    radius = rule.bead_radius_px
+    limit = 2.0 * _ring_sector_noise(radius, noise / float(np.median(background)))
+    out = np.zeros(len(centres), dtype=bool)
+    for i, centre in enumerate(np.asarray(centres, dtype=float).reshape(-1, 2)):
+        means = _sector_means(contrast, centre, 0.8 * radius, 1.3 * radius)
+        depth = -means[np.isfinite(means)]
+        out[i] = len(depth) >= 6 and bool(depth.min() > limit)
+    return out
 
 
 def _is_round_dark_bead(contrast: np.ndarray, centre: np.ndarray, radius: float) -> bool:

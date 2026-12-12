@@ -58,24 +58,26 @@ Run from `synthetic-data/`, with `uv run python -m synthetic_data.cli <command>`
 
 ## Pilot
 
-Four groups train on the same real videos: the training split minus both verified videos. Each comparison then changes one thing:
+Four groups train on the same real videos: the training split minus both verified videos. Each group adds one thing to the one before it:
 
 | Group | Training data |
 |---|---|
 | R | original LodeSTAR labels (baseline) |
 | A | R plus photometric augmentation (`pilot.augmentation`) |
-| L | R plus a box for every visible bead LodeSTAR missed (see below) |
+| L | A plus a box for every visible, ringed bead LodeSTAR missed (see below) |
 | S | L plus `pilot.synthetic_frames` synthetic frames, trained for proportionally fewer epochs |
 
 S's extra frames would otherwise give it more optimizer steps per epoch. R and A were still improving at the 50-epoch cap, so `pilot-build` scales S's epochs and early-stopping patience by real training frames over S's training frames (540 / 1,080 gives 25 epochs, patience 5), and every group gets the same number of steps. L and S also pick their best checkpoint against validation frames carrying L's added labels; corrected validation labels are part of the label-fix treatment.
 
-What group L corrects, measured on the verified 80% crops (`pilot-calibrate` records it): LodeSTAR misses about 13% of the reviewers' beads, almost all bright-centred beads in dense packing. Group L's additions are 70% real beads (302 of 429); the rest are gaps, debris and duplicates. Real faint and dark-centred beads are under 2% of beads, and most label-free "faint" or "dark" detections in the training videos are debris or noise, not beads: the label-coverage check's 2-3% coverage for those classes reflects that, not thousands of missed beads.
+What group L corrects, measured on the verified 80% crops (`pilot-calibrate` records it): LodeSTAR misses about 13% of the reviewers' beads, almost all bright-centred beads in dense packing. Group L adds a detection only when its dark ring closes all the way round (`dark_all_around`). That keeps the boxes off the plateaus and hollows beside bright beads, debris and smudges: on the crops, 93% of the additions are real beads (164 of 176), against 70% (302 of 429) without the ring test, which still adds 54% of the real ones. Beads touching several neighbours, whose rings break, stay unlabeled. Real faint and dark-centred beads are under 2% of beads, and most label-free "faint" or "dark" detections in the training videos are debris or noise, not beads: the label-coverage check's 2-3% coverage for those classes reflects that, not thousands of missed beads.
 
 1. `pilot-calibrate` tries to recover the reviewers' faint-bead rule from the verified 80% crops. In those crops every bead was labeled (the faintest at 22.6 noise sigmas), so the rule isn't identified and `labels.visibility_threshold` keeps its stand-in of 3.0.
 2. `generate --run pilot --frames 540 --workers 12`, then `pilot-build --workers 12`. This writes `output/pilot/{R,A,L,S}/`, each with a merged-COCO set, a YOLO split and one complete RF-DETR config per seed. It also writes `output/pilot/L/overlays/` for a visual check of the added boxes.
 3. Train each group and seed: `cd rf-detr && uv run python train.py --config ../synthetic-data/output/pilot/<G>/rf_detr_config_seed<k>.yaml`. Train a group's seeds one after another: `train.py` rebuilds the group's `coco/split/` at start, so parallel runs of one group would race on it.
 4. Run each model on the 100% Redo recording, for example with `particle-tracking/track.py --input <raw TIFF> --checkpoint <best> --stub-filter 1`, and save its detections as `<G>_seed<k>.csv` with columns `frame, x, y` (`tracks.csv` has them). Keep `--stub-filter 1`: the default drops short tracks, and faint and dark beads that flicker in and out would then count as missed by the detector.
 5. `pilot-score --predictions <dir>` reads only `<G>_seed<k>.csv` files for groups R, A, L and S. It refuses any other CSV in the folder (such as a `tracks.csv` or a backup like `S_seed1_old.csv`) and two files for one seed, since an extra file would count as another seed. It scores against the verified centres within half a diameter, over every verified frame: a frame with no predictions counts its beads as missed (`frames_without_predictions` reports how many). It prints the report as JSON. It reports recall per appearance class, precision and F1, and the verdict. A gap counts only beyond seed spread. The go/no-go gate (`gate`, and the headline `outcome`) is the requirements' R22: S must beat A on faint + dark recall and must not lose F1 to A. `f1` and `rare_recall` each also describe the full S, L, A ordering, which shows whether a gain comes from the synthetic frames or from L's label fixes. The faint + dark sample size is reported with them.
+
+The first pilot (2026-12-04, commit bd15241) trained L and S without augmentation and added every visible unlabeled detection. S beat A on faint + dark recall (8.9% vs 1.3%) but lost F1 (0.838 vs 0.843): most of the extra detections were background gaps, smudges and dark dots, learned from L's false additions (#63). Groups R and A are unchanged since, so their predictions carry over.
 
 ## Sequences and the benchmark
 

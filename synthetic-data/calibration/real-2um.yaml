@@ -1,4 +1,5 @@
-# Written by synthetic_data.cli; do not edit by hand.
+# Label-free measurements of the real 2 um videos (synthetic_data/measure.py), plus the
+# records pilot-calibrate adds. Written by synthetic_data.cli; do not edit by hand.
 background_adu:
   value:
     p5: 1311.85
@@ -845,23 +846,23 @@ visibility_threshold:
   - 0.0
   - 21.103
   group_l_additions:
-    added: 429
-    real: 302
-    precision: 0.704
+    added: 176
+    real: 164
+    precision: 0.9318
     by_class:
       bright:
-        added: 418
-        real: 298
+        added: 175
+        real: 163
       faint:
         added: 0
         real: 0
       dark:
-        added: 11
-        real: 4
+        added: 1
+        real: 1
     verified_beads: 6352
     verified_beads_lodestar_missed: 691
-    method: detections >= labels.visibility_threshold with no LodeSTAR box within the match radius, checked
-      against verified crop beads, in crop frames LodeSTAR labeled
+    method: group L's additions (visible, unlabeled, dark all around (v2)) checked against verified crop
+      beads, in crop frames LodeSTAR labeled
   reviewer_labeled:
     n: 6352
     visibility:

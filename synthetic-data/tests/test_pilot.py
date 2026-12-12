@@ -282,8 +282,10 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
     ]
     for key in ("images", "annotations"):  # A differs only in its training config
         assert group["A"][key] == group["R"][key]
-    a_cfg = yaml.safe_load((pilot.pilot_dir(cfg) / "A" / "rf_detr_overrides.yaml").read_text())
-    assert a_cfg["training"]["aug_config"] == cfg["pilot"]["augmentation"]
+    for g in ("R", "A", "L", "S"):  # every group but R trains with augmentation
+        over = yaml.safe_load((pilot.pilot_dir(cfg) / g / "rf_detr_overrides.yaml").read_text())
+        want = None if g == "R" else cfg["pilot"]["augmentation"]
+        assert over.get("training", {}).get("aug_config") == want, g
 
     # S trains on 2 images (1 real, 1 synthetic) to the others' 1, so it gets half the
     # epochs and patience: the same number of optimizer steps.
@@ -567,6 +569,7 @@ def test_additions_precision_counts_added_boxes_against_verified_beads(cfg, tmp_
             (300.0, 120.0, 10.0, "faint"),  # added, a verified bead
             (50.0, 250.0, 10.0, "dark"),  # added, no verified bead: a false addition
             (380.0, 300.0, 1.0, "bright"),  # below the labeling threshold: not added
+            (200.0, 330.0, 10.0, "bright"),  # no closed dark ring: not added
         ],
         5: [(200.0, 200.0, 10.0, "bright")],  # no LodeSTAR boxes in this frame: added, real
     }
@@ -584,6 +587,11 @@ def test_additions_precision_counts_added_boxes_against_verified_beads(cfg, tmp_
         )
 
     monkeypatch.setattr(pilot, "measure_beads", measure)
+    monkeypatch.setattr(
+        pilot,
+        "dark_all_around",
+        lambda frame, xy, rule: np.array([tuple(c) != (200.0, 330.0) for c in xy]),
+    )
 
     out = pilot.additions_precision(cfg, log=lambda m: None)
 

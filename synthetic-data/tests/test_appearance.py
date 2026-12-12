@@ -7,6 +7,7 @@ from synthetic_data.appearance import (
     DARK,
     FAINT,
     AppearanceRule,
+    dark_all_around,
     find_beads,
     measure_beads,
     noise_sigma,
@@ -72,3 +73,17 @@ def test_background_ramp_does_not_change_classes(rule):
     ramp = 1500.0 + np.linspace(0, 100, SHAPE[1])[None, :] * np.ones((SHAPE[0], 1))
     meas = measure_beads(frame(SHAPE, beads, background=ramp), np.array(CENTRES), rule)
     assert list(meas.classes) == expected
+
+
+def test_dark_all_around_passes_ringed_beads_not_the_plateau_beside_one(rule):
+    defocused = {"centre": (300.0, 150.0), "core": 0.02, "ring": -0.04}  # faint but ringed
+    image = frame((300, 450), [bright((100.0, 150.0)), defocused], seed=4)
+    centres = np.array(
+        [
+            (100.0, 150.0),  # bright bead
+            (300.0, 150.0),  # faint defocused bead
+            (145.0, 150.0),  # plateau one diameter beside the bright bead: dark one way only
+            (380.0, 60.0),  # empty background
+        ]
+    )
+    assert list(dark_all_around(image, centres, rule)) == [True, True, False, False]

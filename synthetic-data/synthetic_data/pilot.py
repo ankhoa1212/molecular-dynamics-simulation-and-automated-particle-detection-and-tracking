@@ -6,10 +6,11 @@ verified videos) so every comparison changes one thing:
 - ``R``: original LodeSTAR labels (the baseline; the existing models trained on the
   verified videos, so they can't be scored on them);
 - ``A``: R plus photometric augmentation (an RF-DETR ``aug_config`` override);
-- ``L``: R plus a box for every label-free bead at or above the visibility threshold with
-  no LodeSTAR box within half a diameter (corrected faint-bead labels, R19);
+- ``L``: A plus a box for every label-free bead at or above the visibility threshold with
+  no LodeSTAR box within half a diameter and a dark ring all the way round (corrected
+  faint-bead labels, R19);
 - ``S``: L's real frames plus synthetic frames, so faint beads never get contradictory
-  supervision. S trains for proportionally fewer epochs, so every group gets the same
+  supervision, with the same augmentation. S trains for proportionally fewer epochs, so every group gets the same
   number of optimizer steps: R and A were still improving at the epoch cap, so extra
   steps alone would otherwise count as a gain from the synthetic frames.
 
@@ -40,7 +41,16 @@ import yaml
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
-from synthetic_data.appearance import BRIGHT, DARK, FAINT, AppearanceRule, find_beads, measure_beads
+from synthetic_data.appearance import (
+    BRIGHT,
+    DARK,
+    FAINT,
+    AppearanceRule,
+    BeadMeasurement,
+    dark_all_around,
+    find_beads,
+    measure_beads,
+)
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
 from synthetic_data.labels import coco_box, coco_document, yolo_label_text
@@ -60,6 +70,8 @@ GROUPS = ("R", "A", "L", "S")
 PREDICTION_FILE = re.compile(rf"^({'|'.join(map(re.escape, GROUPS))})_seed(\d+)\.csv$", re.I)
 CLASSES = (BRIGHT, FAINT, DARK)
 EVALUATION_SET = "verified-100-redo"
+# Bumped whenever which detections group L adds changes, so cached additions recompute.
+ADDITION_RULE = "visible, unlabeled, dark all around (v2)"
 
 
 def pilot_dir(cfg: dict) -> Path:
@@ -163,9 +175,9 @@ def calibrate_threshold(cfg: dict, log=print) -> dict:
 def additions_precision(cfg: dict, log=print) -> dict:
     """How many of group L's added boxes are real beads, measured on the verified crops.
 
-    In crop frames that also carry LodeSTAR labels, every label-free detection at or above
-    the labeling threshold with no LodeSTAR box within the match radius would be added;
-    it counts as real when a reviewer-verified bead lies within the match radius.
+    In crop frames that also carry LodeSTAR labels, group L adds the detections
+    ``additions`` picks; one counts as real when a reviewer-verified bead lies within the
+    match radius.
     """
     with open(resolve_path(cfg, "paths.coco_annotations"), encoding="utf-8") as fh:
         coco = json.load(fh)
@@ -187,15 +199,9 @@ def additions_precision(cfg: dict, log=print) -> dict:
             truth = centres[centres["frame"] == frame_index][["x", "y"]].to_numpy()
             found = find_beads(frame, rule)
             found = found[verified.in_crop(crop, found, inset_px=4)]
-            meas = measure_beads(frame, found, rule)
             lodestar = labels.get(ids[frame_index], np.zeros((0, 2)))
-            near_label = (
-                cKDTree(lodestar).query(found)[0] <= radius
-                if len(lodestar) and len(found)
-                else np.zeros(len(found), bool)
-            )
+            add, meas = additions(cfg, frame, found, lodestar, threshold)
             real = cKDTree(truth).query(found)[0] <= radius if len(found) else np.zeros(0, bool)
-            add = (~near_label) & (meas.visibility >= threshold)
             for c in CLASSES:
                 sel = add & (meas.classes == c)
                 added[c][0] += int(sel.sum())
@@ -215,8 +221,8 @@ def additions_precision(cfg: dict, log=print) -> dict:
         "by_class": {c: {"added": v[0], "real": v[1]} for c, v in added.items()},
         "verified_beads": verified_total,
         "verified_beads_lodestar_missed": missed_by_lodestar,
-        "method": "detections >= labels.visibility_threshold with no LodeSTAR box within the "
-        "match radius, checked against verified crop beads, in crop frames LodeSTAR labeled",
+        "method": f"group L's additions ({ADDITION_RULE}) checked against verified crop "
+        "beads, in crop frames LodeSTAR labeled",
     }
 
 
@@ -256,11 +262,30 @@ def lodestar_centres(coco: dict) -> dict[int, np.ndarray]:
     return {k: np.array(v) for k, v in out.items()}
 
 
+def additions(
+    cfg: dict, frame: np.ndarray, found: np.ndarray, lodestar: np.ndarray, threshold: float
+) -> tuple[np.ndarray, BeadMeasurement]:
+    """Which label-free detections ``found`` group L adds as labels, and their measurement.
+
+    A detection is added when it is visible at or above ``threshold``, has no LodeSTAR box
+    within the match radius, and is dark all the way round (``dark_all_around``). The ring
+    test keeps the boxes off the plateaus and hollows beside bright beads, debris and
+    smudges, which made up most additions in the sparse training videos.
+    """
+    rule = AppearanceRule.from_config(cfg)
+    meas = measure_beads(frame, found, rule)
+    add = meas.visibility >= threshold
+    if len(lodestar) and len(found):
+        add &= cKDTree(lodestar).query(found)[0] > match_radius_px(cfg)
+    if add.any():
+        add[add] = dark_all_around(frame, found[add], rule)
+    return add, meas
+
+
 def missed_beads(
     cfg: dict, file_name: str, lodestar: np.ndarray, threshold: float
 ) -> list[tuple[float, float, float]]:
-    """Label-free beads in a training frame at or above ``threshold`` with no LodeSTAR box
-    within the match radius: ``(x, y, visibility)``."""
+    """Group L's added beads in one training frame (``additions``): ``(x, y, visibility)``."""
     rule = AppearanceRule.from_config(cfg)
     path, page = png_to_page(cfg, file_name)
     frame = read_page(path, page)
@@ -270,11 +295,8 @@ def missed_beads(
     found = found[inside]
     if not len(found):
         return []
-    vis = measure_beads(frame, found, rule).visibility
-    keep = vis >= threshold
-    if len(lodestar):
-        d, _ = cKDTree(lodestar).query(found)
-        keep &= d > match_radius_px(cfg)
+    keep, meas = additions(cfg, frame, found, lodestar, threshold)
+    vis = meas.visibility
     return [(float(x), float(y), float(v)) for (x, y), v in zip(found[keep], vis[keep])]
 
 
@@ -297,6 +319,7 @@ def _added_key(cfg: dict, threshold: float, lodestar: list) -> str:
     return fingerprint(
         {
             "threshold": threshold,
+            "addition_rule": ADDITION_RULE,
             "rule": asdict(AppearanceRule.from_config(cfg)),
             "match_radius_px": match_radius_px(cfg),
             "frame": [get(cfg, "frame.width_px"), get(cfg, "frame.height_px")],
@@ -535,9 +558,10 @@ def build_groups(
         for src, name, boxes in real_r
     ]
     counts = {}
+    augmented = {"aug_config": get(cfg, "pilot.augmentation")}
     write_group(cfg, "R", real_r, experiments)
-    write_group(cfg, "A", real_r, experiments, {"aug_config": get(cfg, "pilot.augmentation")})
-    write_group(cfg, "L", real_l, experiments)
+    write_group(cfg, "A", real_r, experiments, augmented)
+    write_group(cfg, "L", real_l, experiments, augmented)
     counts.update(
         R=sum(len(b) for _, _, b in real_r),
         L=sum(len(b) for _, _, b in real_l),
@@ -552,7 +576,7 @@ def build_groups(
         }
         real_train = sum(1 for _, name, _ in real_l if matching_experiment(name, exp_s["train"]))
         s_training = step_matched_training(cfg, real_train, real_train + len(synthetic))
-        write_group(cfg, "S", real_l + synthetic, exp_s, s_training)
+        write_group(cfg, "S", real_l + synthetic, exp_s, {**augmented, **s_training})
         counts.update(
             S=counts["L"] + sum(len(b) for _, _, b in synthetic),
             synthetic_images=len(synthetic),
