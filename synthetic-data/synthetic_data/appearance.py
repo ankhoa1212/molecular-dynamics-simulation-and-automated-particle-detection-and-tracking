@@ -324,3 +324,11 @@ def radial_profile(
     counts = np.bincount(rr[keep], minlength=rmax)
     with np.errstate(invalid="ignore", divide="ignore"):
         return sums / counts
+
+
+def light_ring(profile: np.ndarray, radius_px: float) -> float:
+    """Height (contrast) of the light ring around a bead: the peak of its radial ``profile``
+    beyond the bead's edge, as a 3 px running mean so one noisy bin can't set it. Zero or
+    below when the bead has only a dark ring."""
+    outside = profile[int(np.ceil(radius_px)) :]
+    return float(np.convolve(outside, np.ones(3) / 3.0, mode="valid").max())

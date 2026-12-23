@@ -6,7 +6,7 @@ import pytest
 import yaml
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import AppearanceRule, local_background
+from synthetic_data.appearance import AppearanceRule, light_ring, local_background
 from synthetic_data.config import load_config
 from synthetic_data.measure import (
     CLASSES,
@@ -105,6 +105,28 @@ def test_measurement_videos_exclude_test_and_verified(cfg):
     for excluded in experiment_splits(cfg)["test"] + cfg["verified"]["evaluation_experiments"]:
         assert excluded not in videos
     assert "Trial 1 80% Light Intensity_5" in videos
+
+
+def test_light_ring_is_the_peak_outside_the_bead_and_not_its_bright_core():
+    r = np.arange(3 * math.ceil(RADIUS), dtype=float)
+    core = np.exp(-((r / 8.0) ** 2)) - 0.3 * np.exp(-(((r - RADIUS) / 5.0) ** 2))
+    ringed = core + 0.12 * np.exp(-(((r - 1.6 * RADIUS) / 6.0) ** 2))
+    assert light_ring(core, RADIUS) < 0.005  # a bright core and a dark ring: no light ring
+    assert light_ring(ringed, RADIUS) == pytest.approx(0.12, abs=0.015)
+
+
+def test_light_rings_are_aggregated_by_class(rule):
+    r = np.arange(3 * math.ceil(RADIUS), dtype=float)
+    stats = [_stats(1000.0, 30.0), _stats(1000.0, 30.0)]
+    heights = np.linspace(0.0, 0.1, 21)
+    for k, height in enumerate(heights):
+        ring = height * np.exp(-(((r - 1.6 * RADIUS) / 8.0) ** 2))
+        stats[k % 2].profiles["bright"].append(ring)
+    entry = aggregate(stats, rule, ["toy"])["light_ring"]
+    assert entry["value"]["bright"]["n"] == 21
+    assert entry["value"]["bright"]["p50"] == pytest.approx(0.05, abs=0.003)
+    assert entry["value"]["bright"]["p95"] == pytest.approx(0.095, abs=0.003)
+    assert "dark" not in entry["value"] and entry["sources"] == ["toy"]
 
 
 def test_calibration_file_records_provenance(tmp_path, rule):

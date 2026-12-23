@@ -149,7 +149,7 @@ def start_depths(
         get(cfg, "compose.class_mix"),
         n,
         rng,
-        bright_mix(cfg, library, classes, nac_index).depth_weights,
+        bright_mix(cfg, library, classes, nac_index),
     )
     return reflect(depths, lo, hi)  # jitter can step half a bin past the range
 

@@ -29,6 +29,7 @@ from synthetic_data.appearance import (
     FAINT,
     AppearanceRule,
     core_offsets,
+    light_ring,
     measure_beads,
 )
 from synthetic_data.config import ConfigError, get, resolve_path
@@ -103,11 +104,16 @@ class BrightTargets:
     spot_offset_px: dict  # percentiles {p10: px, ...} of the bright-spot offset magnitude
     centre_contrast: dict  # percentiles of the centre contrast
     profile: np.ndarray  # mean contrast of isolated bright beads per 1 px radius bin from 0
+    light_ring_max: float  # strongest light ring (``appearance.light_ring``) a depth may give
+    bead_radius_px: float  # the bead edge that ring is measured from
 
 
 # Real centre-contrast percentiles used as targets: p1-p5 hold the 2% dark and faint
 # detections, so the bright fit starts at p25.
 CONTRAST_PERCENTILES = ("p25", "p50", "p75", "p95")
+# Real bright-bead percentile that caps the light ring. Noise and neighbours lift the
+# measured ring of some real beads, so their maximum would allow rings no bead has.
+LIGHT_RING_PERCENTILE = "p90"
 
 
 def real_bright_targets(cfg: dict) -> BrightTargets:
@@ -119,6 +125,8 @@ def real_bright_targets(cfg: dict) -> BrightTargets:
             spot_offset_px=record["spot_offset"]["value"]["bright"]["magnitude_px"],
             centre_contrast={k: contrast[k] for k in CONTRAST_PERCENTILES},
             profile=np.array(record["isolated_radial_profile"]["value"]["bright"]["mean"]),
+            light_ring_max=record["light_ring"]["value"]["bright"][LIGHT_RING_PERCENTILE],
+            bead_radius_px=AppearanceRule.from_config(cfg).bead_radius_px,
         )
     except KeyError as error:
         raise ConfigError(
@@ -132,6 +140,7 @@ class BrightMix:
 
     depth_weights: np.ndarray  # (n_depths,) probability per library depth; 0 off the support
     offset_weights: np.ndarray  # (n_offsets,) probability of each illumination offset per frame
+    usable: np.ndarray  # (n_depths,) bool: bright at every offset, light ring within the limit
 
 
 def library_profiles(library: Library, nac_index: int, n: int) -> np.ndarray:
@@ -144,6 +153,29 @@ def library_profiles(library: Library, nac_index: int, n: int) -> np.ndarray:
 
 
 PROFILE_STEP_PX = 3  # profile radii used by the fit: every 3 px, as the profile is smooth
+
+
+def usable_bright_depths(
+    classes: np.ndarray, profiles: np.ndarray, nac_index: int, targets: BrightTargets
+) -> np.ndarray:
+    """Mask (n_depths,) of the depths bright beads may use at one condenser NA: bright, and
+    with a light ring no stronger than real bright beads show, at every offset.
+
+    From about 0 to +0.3 um the model gives a dim centre inside a light ring of 0.08-0.19.
+    Real dim beads have no such ring, but the pooled statistics barely register a minority
+    of them, so the fit would use these depths to supply its dim beads.
+    """
+    bright = np.all(classes[:, nac_index, :] == BRIGHT, axis=1)
+    if not bright.any():
+        raise ConfigError("no library depth is bright-centred at every offset")
+    rings = np.apply_along_axis(light_ring, -1, profiles, targets.bead_radius_px)
+    usable = bright & np.all(rings <= targets.light_ring_max, axis=1)
+    if not usable.any():
+        raise ConfigError(
+            f"no bright library depth has a light ring within {targets.light_ring_max} "
+            "(calibration light_ring)"
+        )
+    return usable
 
 
 def _mix_terms(
@@ -160,9 +192,7 @@ def _mix_terms(
     linear in p(z) for fixed p(b) and vice versa. ``caps``: the camera ceiling as contrast
     over the frames' backgrounds (``clip_caps``); contrast and profile are then averaged
     over those clips, as the real ones were measured on clipped frames."""
-    support = np.flatnonzero(np.all(classes[:, nac_index, :] == BRIGHT, axis=1))
-    if not len(support):
-        raise ConfigError("no library depth is bright-centred at every offset")
+    support = np.flatnonzero(usable_bright_depths(classes, profiles, nac_index, targets))
     s = np.abs(shifts[support, nac_index, :])  # (Z, B)
     measurable = np.isfinite(s)
     sp, sx = _percentile_points(targets.spot_offset_px)
@@ -205,8 +235,8 @@ def fit_bright_mix(
     Uniform depths do not: a bead's spot shift, brightness and outer fringe depend strongly
     on its depth (at 0.6-0.8 um any offset moves the spot 5-7 px; at 2.5 um under 3 px, but
     with a light fringe one diameter out that real beads lack), and real beads sediment, so
-    their depths cluster. The support is the depths bright at every offset, so a bead's
-    depth never depends on the frame's offset. Depth is per bead and offset per frame, so
+    their depths cluster. The support is ``usable_bright_depths``, judged at every offset, so
+    a bead's depth never depends on the frame's offset. Depth is per bead and offset per frame, so
     each pooled statistic is bilinear; with one factor fixed it is linear in the other, and
     alternating simplex-constrained NNLS solves it. ``centres``, ``shifts``: (n_depths,
     n_nac, n_offsets); ``profiles``: (n_depths, n_offsets, n) at ``nac_index``; ``caps``:
@@ -222,7 +252,8 @@ def fit_bright_mix(
         pb = _simplex_nnls(np.einsum("kzb,z->kb", stacked, pz), target)
     depth_weights = np.zeros(classes.shape[0])
     depth_weights[support] = pz
-    return BrightMix(depth_weights=depth_weights, offset_weights=pb)
+    usable = np.isin(np.arange(classes.shape[0]), support)
+    return BrightMix(depth_weights=depth_weights, offset_weights=pb, usable=usable)
 
 
 def mix_residuals(
@@ -356,10 +387,10 @@ def draw_depths(
     mix: dict,
     n: int,
     rng: np.random.Generator,
-    bright_weights: np.ndarray | None = None,
+    bright: BrightMix | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per bead: optical class by ``mix``, then a depth that gives that class: bright by
-    ``bright_weights`` (``BrightMix.depth_weights``) when given, dark uniformly over its
+    the fitted ``bright`` mix when given (only its usable depths), dark uniformly over its
     bins, faint uniformly over ``faint_intervals``. A class in ``mix`` that no depth gives
     is an error; leaving it out would quietly change the mix."""
     depths = np.asarray(library.spec.depths_um)
@@ -370,7 +401,10 @@ def draw_depths(
         raise ConfigError("compose.class_mix has no class with a positive share")
     centre = centre_contrasts(library, rule)[:, nac_index, offset_index]
     faint = faint_intervals(centre, column, rule.centre_contrast_threshold)
-    missing = [c for c in wanted if not (len(faint) if c == FAINT else np.any(column == c))]
+    allowed = {c: column == c for c in CLASSES}
+    if bright is not None:
+        allowed[BRIGHT] = allowed[BRIGHT] & bright.usable
+    missing = [c for c in wanted if not (len(faint) if c == FAINT else np.any(allowed[c]))]
     if missing:
         raise ConfigError(
             f"compose.class_mix asks for {', '.join(missing)} beads, but no usable library "
@@ -388,15 +422,15 @@ def draw_depths(
             position = rng.uniform(faint[pick, 0], faint[pick, 1])
             out[sel] = np.interp(position, np.arange(len(depths)), depths)
             continue
-        idx = np.flatnonzero(column == cls)
+        same = allowed[cls]
+        idx = np.flatnonzero(same)
         p = None
-        if cls == BRIGHT and bright_weights is not None and bright_weights[idx].sum() > 0:
-            p = bright_weights[idx] / bright_weights[idx].sum()
+        if cls == BRIGHT and bright is not None and bright.depth_weights[idx].sum() > 0:
+            p = bright.depth_weights[idx] / bright.depth_weights[idx].sum()
         bins = rng.choice(idx, size=sel.sum(), p=p)
-        # Jitter within half a step, but only toward a neighbouring bin of the same class:
+        # Jitter within half a step, but only toward a neighbouring bin the class may use:
         # lookup interpolates linearly in depth, so blending toward another class (or an
-        # excluded caustic bin) would give an appearance the class draw didn't choose.
-        same = column == cls
+        # excluded caustic or ringed bin) would give an appearance the draw didn't choose.
         down = np.where((bins > 0) & same[np.maximum(bins - 1, 0)], -0.5 * step, 0.0)
         up = np.where(
             (bins < len(depths) - 1) & same[np.minimum(bins + 1, len(depths) - 1)], 0.5 * step, 0.0
@@ -459,9 +493,9 @@ def render_frame(
     a = library.spec.condenser_nas.index(params.condenser_na)
     b = library.spec.offsets_na.index(params.offset_na)
     if depths is None:
-        weights = bright_mix(cfg, library, classes, a).depth_weights
+        mix = bright_mix(cfg, library, classes, a)
         depths, _ = draw_depths(
-            classes, library, rule, a, b, comp["class_mix"], len(scene.xy), rng, weights
+            classes, library, rule, a, b, comp["class_mix"], len(scene.xy), rng, mix
         )
     canvas = np.zeros((h, w), dtype=np.float32)
     for (x, y), z in zip(scene.xy, depths):

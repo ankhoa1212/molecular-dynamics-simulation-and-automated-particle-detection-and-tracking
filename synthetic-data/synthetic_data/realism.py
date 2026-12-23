@@ -323,7 +323,7 @@ def fit_appearance(
                     classes, centres, lib.spot_shift_px, profiles, a, targets, caps
                 )
             except ConfigError:
-                continue  # no depth is bright at every offset here
+                continue  # no usable bright depth here
             res = mix_residuals(
                 mix, classes, centres, lib.spot_shift_px, profiles, a, targets, caps
             )

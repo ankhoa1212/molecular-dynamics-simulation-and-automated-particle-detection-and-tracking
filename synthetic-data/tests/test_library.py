@@ -33,7 +33,7 @@ def test_config_spec_matches_the_measured_optics():
     spec = LibrarySpec.from_config(load_config())
     assert spec.pixel_um == 0.045
     assert spec.collection_na == pytest.approx(0.98 * 1.33)
-    assert spec.depths_um[0] == -2.5 and spec.depths_um[-1] == pytest.approx(3.0)
+    assert spec.depths_um[0] == -2.5 and spec.depths_um[-1] == pytest.approx(4.0)
     assert spec.crop_px % 2 == 1
 
 

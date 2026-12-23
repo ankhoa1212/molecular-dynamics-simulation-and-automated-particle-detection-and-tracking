@@ -4,9 +4,17 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import pytest
+import yaml
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import BRIGHT, DARK, FAINT, AppearanceRule, find_beads
+from synthetic_data.appearance import (
+    BRIGHT,
+    DARK,
+    FAINT,
+    AppearanceRule,
+    find_beads,
+    light_ring,
+)
 from synthetic_data.compose import (
     FrameParams,
     optical_classes,
@@ -17,15 +25,17 @@ from synthetic_data.compose import (
     draw_depths,
     draw_frame_params,
     fit_bright_mix,
+    library_profiles,
     mix_residuals,
     place_bead,
+    real_bright_targets,
     render_frame,
     stretch_to_uint8,
 )
 from synthetic_data.config import ConfigError, load_config
 from synthetic_data.geometry import make_scene
-from synthetic_data.library import Library
-from synthetic_data.measure import lag1_autocorrelation, spot_offset
+from synthetic_data.library import Library, radial_profile_of
+from synthetic_data.measure import lag1_autocorrelation, load_calibration, spot_offset
 
 W, H = 480, 320
 
@@ -229,6 +239,8 @@ def _known_mix_case(caps=None):
         profile=np.mean(
             [np.einsum("zbr,zb->r", np.minimum(profiles, cap), w) for cap in caps_], axis=0
         ),
+        light_ring_max=np.inf,
+        bead_radius_px=4.0,
     )
     return classes, centres6, shifts6, profiles6, targets
 
@@ -263,7 +275,9 @@ def test_fit_models_the_camera_clip_the_real_targets_were_measured_under():
 def test_mix_residuals_flag_a_wrong_mix():
     classes, centres, shifts, profiles, targets = _known_mix_case()
     wrong = BrightMix(
-        depth_weights=np.array([0, 0, 1.0, 0, 0, 0]), offset_weights=np.array([0, 0, 1.0])
+        depth_weights=np.array([0, 0, 1.0, 0, 0, 0]),
+        offset_weights=np.array([0, 0, 1.0]),
+        usable=np.arange(6) < 5,
     )
     res = mix_residuals(wrong, classes, centres, shifts, profiles, 0, targets)
     assert res["centre_contrast_cdf"] > 0.3 and res["profile_rms"] > 0.1
@@ -286,7 +300,7 @@ def test_bright_depths_follow_the_weights_and_other_classes_stay_uniform(small_l
         {BRIGHT: 0.5, DARK: 0.5},
         2000,
         np.random.default_rng(0),
-        weights,
+        BrightMix(weights, np.ones(1), usable=column == BRIGHT),
     )
     z = np.asarray(small_library.spec.depths_um)
     step = z[1] - z[0]
@@ -340,6 +354,73 @@ def test_a_class_no_depth_can_give_is_an_error_not_dropped(small_library):
     mix = {BRIGHT: 0.9, DARK: 0.1}
     with pytest.raises(ConfigError, match="dark"):
         draw_depths(classes, small_library, rule, 0, 0, mix, 10, np.random.default_rng(0))
+
+
+def _ring_limited(small_library, limit):
+    """Fit of the real bright targets with the light-ring limit set to ``limit``."""
+    rule = AppearanceRule.from_config(load_config())
+    classes = optical_classes(small_library, rule, max_centre_contrast=10.0)
+    targets = replace(real_bright_targets(load_config()), light_ring_max=limit)
+    profiles = library_profiles(small_library, 0, len(targets.profile))
+    centres = centre_contrasts(small_library, rule)
+    mix = fit_bright_mix(classes, centres, small_library.spot_shift_px, profiles, 0, targets)
+    return rule, classes, mix
+
+
+def test_bright_beads_are_never_drawn_with_a_stronger_light_ring_than_the_limit(small_library):
+    # Just above focus the model gives a dim centre inside a light ring, which real dim
+    # beads lack. Here 0.5 um has a ring of 0.055 and 1.0-1.5 um under 0.03.
+    limit = 0.045
+    rule, classes, mix = _ring_limited(small_library, limit)
+    depths, drawn = draw_depths(
+        classes, small_library, rule, 0, 0, {BRIGHT: 1.0}, 200, np.random.default_rng(0), mix
+    )
+    rings = [
+        light_ring(
+            radial_profile_of(small_library.lookup(z, 0.7, 0.0), 60) - 1, rule.bead_radius_px
+        )
+        for z in depths
+    ]
+    assert max(rings) <= limit
+    # Even with all the weight on the excluded side, jitter must not blend toward it.
+    edge = np.flatnonzero(mix.usable)[0]
+    at_edge = replace(mix, depth_weights=np.eye(len(mix.usable))[edge])
+    depths, _ = draw_depths(
+        classes, small_library, rule, 0, 0, {BRIGHT: 1.0}, 200, np.random.default_rng(0), at_edge
+    )
+    assert depths.min() >= small_library.spec.depths_um[edge] - 1e-9
+
+
+def test_the_light_ring_limit_leaves_faint_depths_alone(small_library):
+    # Faint depths lie between dark ones and the excluded ringed ones.
+    rule, classes, mix = _ring_limited(small_library, 0.045)
+    _, drawn = draw_depths(
+        classes,
+        small_library,
+        rule,
+        0,
+        0,
+        {BRIGHT: 0.5, FAINT: 0.5},
+        1000,
+        np.random.default_rng(0),
+        mix,
+    )
+    assert np.mean(drawn == FAINT) == pytest.approx(0.5, abs=0.06)
+
+
+def test_a_light_ring_limit_no_bright_depth_meets_is_an_error(small_library):
+    with pytest.raises(ConfigError, match="light ring"):
+        _ring_limited(small_library, -1.0)
+
+
+def test_calibration_without_a_light_ring_asks_for_a_new_measurement(cfg, tmp_path):
+    record = load_calibration(cfg)
+    del record["light_ring"]
+    path = tmp_path / "old.yaml"
+    path.write_text(yaml.safe_dump(record))
+    cfg["measure"]["calibration_file"] = str(path)
+    with pytest.raises(ConfigError, match="light_ring.*measure"):
+        real_bright_targets(cfg)
 
 
 def test_drawn_offsets_follow_the_fitted_weights_and_the_fit_is_cached(cfg, small_library):

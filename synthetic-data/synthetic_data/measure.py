@@ -23,6 +23,7 @@ from synthetic_data.appearance import (
     FAINT,
     AppearanceRule,
     find_beads,
+    light_ring,
     local_background,
     measure_beads,
     noise_sigma,
@@ -316,6 +317,23 @@ def _pct(values: np.ndarray, qs=(5, 25, 50, 75, 95)) -> dict:
     return {f"p{q}": round(float(np.percentile(values, q)), 4) for q in qs}
 
 
+def light_ring_entry(stats: list[FrameStats], rule: AppearanceRule, sources: list[str]) -> dict:
+    """Light-ring height (``appearance.light_ring``) of the isolated beads, by class. The
+    bright p90 limits which depths synthetic bright beads may use (``compose``)."""
+    value = {}
+    for cls in CLASSES:
+        rings = [light_ring(p, rule.bead_radius_px) for s in stats for p in s.profiles[cls]]
+        if rings:
+            value[cls] = {"n": len(rings), **_pct(rings, qs=(5, 25, 50, 75, 90, 95, 99))}
+    return _entry(
+        value,
+        "contrast (I - B) / B",
+        "peak of each isolated bead's radial profile (3 px running mean) from the bead's edge "
+        "to 1.5 diameters, by class",
+        sources,
+    )
+
+
 def aggregate(stats: list[FrameStats], rule: AppearanceRule, sources: list[str]) -> dict:
     """Combine per-frame statistics into the calibration record."""
     diameter = rule.diameter_px
@@ -421,6 +439,7 @@ def aggregate(stats: list[FrameStats], rule: AppearanceRule, sources: list[str])
         "azimuthal mean around beads with no neighbour within 2 diameters, by class",
         sources,
     )
+    out["light_ring"] = light_ring_entry(stats, rule, sources)
     by_class = {}
     for cls in CLASSES:
         vec = np.array([(dx, dy) for dx, dy, c in offsets if c == cls])
