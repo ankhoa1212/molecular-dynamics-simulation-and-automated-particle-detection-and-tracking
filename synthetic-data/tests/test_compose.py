@@ -1,17 +1,19 @@
 import math
+from dataclasses import replace
 
 import cv2
 import numpy as np
 import pytest
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import BRIGHT, DARK, AppearanceRule
+from synthetic_data.appearance import BRIGHT, DARK, FAINT, AppearanceRule, find_beads
 from synthetic_data.compose import (
     FrameParams,
     optical_classes,
     BrightMix,
     BrightTargets,
     bright_mix,
+    centre_contrasts,
     draw_depths,
     draw_frame_params,
     fit_bright_mix,
@@ -20,8 +22,9 @@ from synthetic_data.compose import (
     render_frame,
     stretch_to_uint8,
 )
-from synthetic_data.config import load_config
+from synthetic_data.config import ConfigError, load_config
 from synthetic_data.geometry import make_scene
+from synthetic_data.library import Library
 from synthetic_data.measure import lag1_autocorrelation, spot_offset
 
 W, H = 480, 320
@@ -122,6 +125,25 @@ def test_offset_direction_moves_the_spot_toward_it(cfg, small_library, direction
     assert math.hypot(dx, dy) > 1.0
     angle = math.degrees(math.atan2(dy, dx)) % 360
     assert min(abs(angle - direction), 360 - abs(angle - direction)) < 15
+
+
+@pytest.mark.parametrize("direction", [0.0, 90.0, 210.0])
+def test_label_sits_on_the_visible_bead_under_off_axis_light(cfg, raw_library, direction):
+    # Off-axis light displaces a defocused bead's whole image, dark ring included, by about
+    # depth x tan(tilt): 5 px here. Real labels mark the bead as seen, so ours must too.
+    xy = np.array([(120.3, 160.6), (240.8, 90.1), (360.5, 220.4)])
+    frame = render_frame(
+        cfg,
+        raw_library.prepared(5.0),
+        _scene(cfg, xy),
+        np.random.default_rng(0),
+        _params(offset_na=0.2, direction=direction, noise=False),
+        depths=np.full(3, 1.5),
+    )
+    found = find_beads(frame.adu.astype(np.float32), AppearanceRule.from_config(cfg), noise=5.0)
+    nearest = np.linalg.norm(found[None] - xy[:, None], axis=2).min(axis=1)
+    assert np.all(nearest < 1.5)  # the finder's centroid leans toward the bright spot
+    np.testing.assert_allclose(np.column_stack([frame.beads["x"], frame.beads["y"]]), xy)
 
 
 def test_place_bead_rotates_plus_x_toward_plus_y():
@@ -258,6 +280,7 @@ def test_bright_depths_follow_the_weights_and_other_classes_stay_uniform(small_l
     depths, drawn = draw_depths(
         classes,
         small_library,
+        rule,
         0,
         0,
         {BRIGHT: 0.5, DARK: 0.5},
@@ -280,13 +303,43 @@ def test_depth_jitter_never_blends_into_another_class_or_the_caustic(small_libra
     column = classes[:, 0, 0]
     assert np.any(column == "")  # this cap excludes some bright (caustic) bins
     z = np.asarray(small_library.spec.depths_um)
-    mix = {BRIGHT: 0.5, DARK: 0.25, "faint": 0.25}
-    depths, drawn = draw_depths(classes, small_library, 0, 0, mix, 5000, np.random.default_rng(1))
+    mix = {BRIGHT: 0.6, DARK: 0.4}
+    depths, drawn = draw_depths(
+        classes, small_library, rule, 0, 0, mix, 5000, np.random.default_rng(1)
+    )
     lo = np.clip(np.searchsorted(z, depths, side="right") - 1, 0, len(z) - 1)
     hi = np.clip(lo + 1, 0, len(z) - 1)
     on_bin = np.isclose(depths, z[lo])
     assert np.all(column[lo] == drawn)  # the bin at or below each depth
     assert np.all(on_bin | (column[hi] == drawn))  # and the bin above, unless exactly on a bin
+
+
+def test_every_class_in_the_mix_is_drawn_at_its_share(small_library):
+    # Centre contrast can cross the faint band (+-0.02) between two depth bins, as in the
+    # shipped library at condenser NA 0.32. Without a faint bin, faint depths must still be
+    # found between the bins, not silently left out.
+    rule = AppearanceRule.from_config(load_config())
+    keep = optical_classes(small_library, rule, max_centre_contrast=0.5)[:, 0, 0] != FAINT
+    assert not np.all(keep)
+    depths_um = tuple(np.asarray(small_library.spec.depths_um)[keep])
+    library = Library(replace(small_library.spec, depths_um=depths_um), small_library.images[keep])
+    classes = optical_classes(library, rule, max_centre_contrast=0.5)
+    assert not np.any(classes[:, 0, 0] == FAINT)
+    mix = {BRIGHT: 0.6, FAINT: 0.3, DARK: 0.1}
+    depths, drawn = draw_depths(classes, library, rule, 0, 0, mix, 5000, np.random.default_rng(0))
+    assert np.mean(drawn == FAINT) == pytest.approx(0.3, abs=0.03)
+    centres = centre_contrasts(library, rule)[:, 0, 0]
+    contrast = np.interp(depths[drawn == FAINT], depths_um, centres)
+    assert np.all(np.abs(contrast) <= rule.centre_contrast_threshold + 1e-9)
+
+
+def test_a_class_no_depth_can_give_is_an_error_not_dropped(small_library):
+    rule = AppearanceRule.from_config(load_config())
+    classes = optical_classes(small_library, rule, max_centre_contrast=0.5)
+    classes[classes == DARK] = ""
+    mix = {BRIGHT: 0.9, DARK: 0.1}
+    with pytest.raises(ConfigError, match="dark"):
+        draw_depths(classes, small_library, rule, 0, 0, mix, 10, np.random.default_rng(0))
 
 
 def test_drawn_offsets_follow_the_fitted_weights_and_the_fit_is_cached(cfg, small_library):

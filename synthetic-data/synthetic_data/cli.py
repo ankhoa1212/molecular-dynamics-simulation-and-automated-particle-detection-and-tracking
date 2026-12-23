@@ -49,7 +49,7 @@ def _cmd_measure(args: argparse.Namespace) -> int:
 def _cmd_build_library(args: argparse.Namespace) -> int:
     import time
 
-    from synthetic_data.library import Library, LibrarySpec, build, spot_shift_sweep, tilt_grid
+    from synthetic_data.library import Library, LibrarySpec, build, tilt_grid
 
     cfg = load_config(args.config)
     spec = LibrarySpec.from_config(cfg)
@@ -57,7 +57,7 @@ def _cmd_build_library(args: argparse.Namespace) -> int:
     print(f"{len(tilt_grid(spec))} directions x {len(spec.wavelengths_um)} wavelengths -> {out}")
     start = time.time()
     images = build(spec, log=lambda m: print(f"[{time.time() - start:7.0f}s] {m}", flush=True))
-    Library(spec, images, spot_shift_sweep(spec, images)).save(out)
+    Library(spec, images).save(out)
     print(f"done in {time.time() - start:.0f}s")
     return 0
 
@@ -116,6 +116,7 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
         prediction_files,
         score_against_verified,
         verdict,
+        verified_tile_load,
     )
 
     cfg = load_config(args.config)
@@ -123,9 +124,12 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
     for group, seed, csv in prediction_files(Path(args.predictions)):
         scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET, log=_progress)
         results.setdefault(group, []).append({"file": csv.name, "seed": seed, **scored})
-    report = {"runs": results}
+    tiles = verified_tile_load(
+        cfg, args.tile_size, args.tile_overlap, args.max_detections, log=_progress
+    )
+    report = {"tiles": tiles, "runs": results}
     if all(g in results for g in ("A", "L", "S")):
-        report["verdict"] = verdict(results)
+        report["verdict"] = verdict(results, tiles)
     else:
         print(f"no verdict: it needs groups A, L and S, got {sorted(results)}", file=sys.stderr)
     out = pilot_dir(cfg) / "verdict.json"
@@ -238,6 +242,18 @@ def build_parser() -> argparse.ArgumentParser:
     pscore = sub.add_parser("pilot-score", help="score predictions on the verified frames")
     pscore.add_argument(
         "--predictions", required=True, help="dir of <group>_seed<k>.csv files (frame,x,y)"
+    )
+    # Required, not defaulted: tracks.csv doesn't record the tiling, and scores from overfull
+    # tiles look like any others.
+    pscore.add_argument(
+        "--tile-size",
+        type=int,
+        required=True,
+        help="tile edge (px) the predictions were made with; the frame width if untiled",
+    )
+    pscore.add_argument("--tile-overlap", type=int, default=100, help="as track.py's default")
+    pscore.add_argument(
+        "--max-detections", type=int, default=300, help="most beads per tile (RF-DETR: 300)"
     )
     pscore.set_defaults(func=_cmd_pilot_score)
 

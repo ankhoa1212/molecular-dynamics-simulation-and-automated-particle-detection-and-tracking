@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from synthetic_data.library import Library, LibrarySpec, build, spot_shift_sweep
+from synthetic_data.library import Library, LibrarySpec, build
 
 # A small stand-in library grid: unit tests don't need the full build's resolution.
 SMALL = LibrarySpec(
@@ -21,6 +21,11 @@ SMALL = LibrarySpec(
 
 
 @pytest.fixture(scope="session")
-def small_library():
-    images = build(SMALL)
-    return Library(SMALL, images, spot_shift_sweep(SMALL, images))
+def raw_library():
+    """As ``build-library`` stores it: bead centres on the crop centre, no spot sweep."""
+    return Library(SMALL, build(SMALL))
+
+
+@pytest.fixture(scope="session")
+def small_library(raw_library):
+    return raw_library.prepared(0.0)

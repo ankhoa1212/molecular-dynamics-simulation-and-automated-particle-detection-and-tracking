@@ -2,11 +2,12 @@
 
 Every comparison uses the label-free measurements of ``measure.py`` applied the same way
 to real, generated and old-renderer frames. Synthetic frames are rendered at the real
-appearance-class mix (``at_real_class_mix``), not the training oversampling:
+appearance-class mix (``at_real_class_mix``), whatever mix training uses:
 
-- PSD similarity per band (``psd_similarity``, copied from
-  ``verification/compare_renders.py``'s ``compute_psd_similarity``; a test pins the copy to
-  the original), each synthetic frame against the real training frame nearest in bead count;
+- the difference between power spectra at bead scale (``spectrum_difference``, lower is
+  better), each frame against the real training frame nearest in bead count. The bar is how
+  much real videos differ from each other, and bead-free blurred noise is scored beside it
+  as a control that must miss the bar;
 - RMS between the isolated bright bead's mean radial profile and the real one;
 - the median and interquartile range of bright beads' centre contrast (appearance spread);
 - the bright-spot offset distribution, nearest-neighbour spacing and appearance-class mix.
@@ -27,6 +28,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import yaml
+from scipy import ndimage as ndi
 
 from synthetic_data.appearance import BRIGHT, AppearanceRule, find_beads
 from synthetic_data.compose import (
@@ -47,51 +49,46 @@ from synthetic_data.measure import (
 )
 from synthetic_data.realdata import find_video, page_count, read_page
 
-PSD_BANDS = ((0.0, 0.1), (0.1, 0.5), (0.5, 1.0))
+# Periods the spectrum comparison covers. A bead is 44 px wide and its ring and spot are
+# 10-25 px features; below 8 px is camera noise, above 200 px slow illumination.
+BEAD_PERIODS_PX = (8.0, 200.0)
 
 
-# --- PSD similarity (copy of verification/compare_renders.py) -------------------------
+# --- Bead-scale spectrum ---------------------------------------------------------------
 
 
-def _psd_radial_profile(power_2d: np.ndarray) -> np.ndarray:
-    """Radially averaged 1-D profile of a 2-D rfft2 power spectrum."""
-    h, w = power_2d.shape
-    fy = np.fft.fftfreq(h)[:, None]
-    fx = np.fft.rfftfreq(2 * (w - 1))[None, :]
-    freq = np.sqrt(fy**2 + fx**2)
-    n_bins = min(h, w)
+def log_power_at_bead_scale(image: np.ndarray) -> np.ndarray:
+    """log10 of the radially averaged power spectrum of ``image`` (stretched to 0-1), at
+    the radial frequencies whose periods lie in ``BEAD_PERIODS_PX``."""
+    shortest, longest = BEAD_PERIODS_PX
+    h, w = image.shape
+    if min(h, w) < longest:
+        raise ValueError(f"a {w}x{h} image can't show {longest:.0f} px periods")
+    a = image.astype(np.float64)
+    a = (a - a.min()) / max(np.ptp(a), 1e-9)
+    power = np.abs(np.fft.rfft2(a)) ** 2
+    freq = np.hypot(np.fft.fftfreq(h)[:, None], np.fft.rfftfreq(w)[None, :])
+    n_bins = min(h, w)  # finer than the image's own frequency steps; empty bins are dropped
     edges = np.linspace(0.0, 0.5 * np.sqrt(2), n_bins + 1)
-    index = np.clip(np.digitize(freq, edges) - 1, 0, n_bins - 1)
-    inside = freq < edges[-1]
-    sums = np.bincount(index[inside], power_2d[inside], minlength=n_bins)
-    counts = np.bincount(index[inside], minlength=n_bins)
-    return np.where(counts > 0, sums / np.maximum(counts, 1), 0.0)
+    index = np.clip(np.digitize(freq, edges) - 1, 0, n_bins - 1).ravel()
+    counts = np.bincount(index, minlength=n_bins)
+    mean = np.bincount(index, power.ravel(), minlength=n_bins) / np.maximum(counts, 1)
+    centre = 0.5 * (edges[:-1] + edges[1:])
+    band = (centre >= 1 / longest) & (centre <= 1 / shortest) & (counts > 0)
+    return np.log10(mean[band] + 1e-12)
 
 
-def _band_slice(profile: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    n = len(profile)
-    i0 = max(0, min(int(np.floor(lo * 2 * n)), n - 1))
-    i1 = max(i0 + 1, min(int(np.ceil(hi * 2 * n)), n))
-    return profile[i0:i1]
+def spectrum_difference(a: np.ndarray, b: np.ndarray) -> float:
+    """RMS difference of two same-shape images' log10 radial power at bead scale: 0 for
+    the same spectrum, 1 for a typical factor of 10 in power.
 
-
-def psd_similarity(synth: np.ndarray, real: np.ndarray) -> tuple[float, float, float]:
-    """Correlation of radially averaged power spectra in the low, mid and high bands."""
-
-    def norm(a):
-        a = a.astype(np.float64)
-        return (a - a.min()) / max(a.max() - a.min(), 1e-9)
-
-    prof_s = _psd_radial_profile(np.abs(np.fft.rfft2(norm(synth))) ** 2)
-    prof_r = _psd_radial_profile(np.abs(np.fft.rfft2(norm(real))) ** 2)
-    out = []
-    for lo, hi in PSD_BANDS:
-        bs, br = _band_slice(prof_s, lo, hi), _band_slice(prof_r, lo, hi)
-        if len(bs) < 2 or len(br) < 2 or bs.std() < 1e-12 or br.std() < 1e-12:
-            out.append(float("nan"))
-        else:
-            out.append(float(np.corrcoef(bs, br)[0, 1]))
-    return tuple(out)
+    A spectrum has no phase, so an image with a frame's spectrum but no beads would also
+    score 0. The bead profile, contrast and spacing metrics cover that.
+    """
+    if a.shape != b.shape:
+        raise ValueError(f"images differ in shape: {a.shape} and {b.shape}")
+    d = log_power_at_bead_scale(a) - log_power_at_bead_scale(b)
+    return float(np.sqrt(np.mean(d**2)))
 
 
 # --- Frame sets ------------------------------------------------------------------------
@@ -103,11 +100,12 @@ class FrameSet:
     adu: list[np.ndarray]  # camera-unit frames, for the label-free statistics
     png: list[np.ndarray]  # 8-bit frames, as the detectors see them
     counts: list[int]  # label-free bead count per frame
+    videos: list[str] | None = None  # source video per frame (real frames)
 
 
 def real_frames(cfg: dict, per_video: int) -> FrameSet:
     rule = AppearanceRule.from_config(cfg)
-    adu, png, counts = [], [], []
+    adu, png, counts, videos = [], [], [], []
     for experiment in measurement_videos(cfg):
         path = find_video(cfg, experiment)
         for page in np.linspace(0, page_count(path) - 1, per_video).astype(int):
@@ -115,7 +113,8 @@ def real_frames(cfg: dict, per_video: int) -> FrameSet:
             adu.append(frame)
             png.append(stretch_to_uint8(frame))
             counts.append(len(find_beads(frame, rule)))
-    return FrameSet("real", adu, png, counts)
+            videos.append(path.name)
+    return FrameSet("real", adu, png, counts, videos)
 
 
 def generated_frames(cfg: dict, library: Library, seed: int, n: int) -> FrameSet:
@@ -201,15 +200,36 @@ def _crop_to(a: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return a[: shape[0], : shape[1]]
 
 
-def psd_against_real(frames: FrameSet, real: FrameSet) -> np.ndarray:
-    """PSD similarity of each frame against the real frame nearest in bead count."""
+def _difference(a: np.ndarray, b: np.ndarray) -> float:
+    shape = (min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1]))
+    return spectrum_difference(_crop_to(a, shape), _crop_to(b, shape))
+
+
+def spectrum_against_real(frames: FrameSet, real: FrameSet) -> float:
+    """Mean ``spectrum_difference`` of each frame from the real frame nearest in bead count."""
+    counts = np.asarray(real.counts)
+    nearest = [int(np.argmin(np.abs(counts - c))) for c in frames.counts]
+    return float(np.mean([_difference(png, real.png[k]) for png, k in zip(frames.png, nearest)]))
+
+
+def spectrum_between_real_videos(real: FrameSet) -> float:
+    """The bar: the same score for real frames, each against the frame nearest in bead count
+    from another video."""
+    counts, videos = np.asarray(real.counts, dtype=float), np.asarray(real.videos)
+    if len(set(real.videos)) < 2:
+        raise ConfigError("the realism bar needs real frames from at least two videos")
     out = []
-    real_counts = np.asarray(real.counts)
-    for png, count in zip(frames.png, frames.counts):
-        ref = real.png[int(np.argmin(np.abs(real_counts - count)))]
-        shape = (min(png.shape[0], ref.shape[0]), min(png.shape[1], ref.shape[1]))
-        out.append(psd_similarity(_crop_to(png, shape), _crop_to(ref, shape)))
-    return np.array(out)
+    for png, count, video in zip(real.png, real.counts, videos):
+        gap = np.where(videos == video, np.inf, np.abs(counts - count))
+        out.append(_difference(png, real.png[int(np.argmin(gap))]))
+    return float(np.mean(out))
+
+
+def blurred_noise(shape: tuple[int, int], seed: int = 0) -> np.ndarray:
+    """A frame with no beads: 1 px-blurred white noise plus a little camera noise."""
+    rng = np.random.default_rng(seed)
+    blurred = ndi.gaussian_filter(rng.standard_normal(shape), 1.0)
+    return stretch_to_uint8((blurred + 0.02 * rng.standard_normal(shape)).astype(np.float32))
 
 
 def summarize_set(cfg: dict, frames: FrameSet, real_profile: np.ndarray | None) -> dict:
@@ -292,7 +312,7 @@ def fit_appearance(
 
     rows = []
     for blur in blurs:
-        lib = library.blurred(blur) if blur > 0 else library
+        lib = library.prepared(blur)
         classes = optical_classes(lib, rule, max_centre_contrast)
         centres = centre_contrasts(lib, rule)
         for nac in condenser_nas:
@@ -337,9 +357,8 @@ def real_bright_profile(cfg: dict) -> np.ndarray:
 def at_real_class_mix(cfg: dict) -> dict:
     """``cfg`` with ``compose.class_mix`` set to the measured real class fractions.
 
-    Training oversamples faint and dark beads (``compose.class_mix``); real frames are about
-    98% bright. Realism is judged at the real mix, so the comparison measures the optics and
-    scenes, not that deliberate oversampling (whose defocus halos real frames rarely show).
+    Training may use another mix (``compose.class_mix``), such as more faint and dark beads
+    for practice. Judging at the real mix compares the optics and scenes, not that choice.
     """
     try:
         fractions = load_calibration(cfg)["class_fractions"]["value"]
@@ -389,27 +408,21 @@ def run_report(
     for seed in seeds:
         gen = generated_frames(generator_cfg, library, seed, frames_per_seed)
         summary = summarize_set(cfg, gen, profile)
-        psd = psd_against_real(gen, real)
-        summary.update(
-            {"psd_mid": float(np.nanmean(psd[:, 1])), "psd_high": float(np.nanmean(psd[:, 2]))}
-        )
+        summary["spectrum_difference"] = spectrum_against_real(gen, real)
         groups["generator"].append(summary)
-        log(f"generator seed {seed}: psd_mid {summary['psd_mid']:.3f}")
+        log(f"generator seed {seed}: spectrum difference {summary['spectrum_difference']:.3f}")
         if old_dump is not None:
             old = old_renderer_frames(cfg, old_dump, frames_per_seed, out / f"old_seed{seed}", seed)
             summary = summarize_set(cfg, old, profile)
-            psd = psd_against_real(old, real)
-            summary.update(
-                {"psd_mid": float(np.nanmean(psd[:, 1])), "psd_high": float(np.nanmean(psd[:, 2]))}
-            )
+            summary["spectrum_difference"] = spectrum_against_real(old, real)
             groups["old renderer"].append(summary)
-            log(f"old renderer seed {seed}: psd_mid {summary['psd_mid']:.3f}")
+            difference = summary["spectrum_difference"]
+            log(f"old renderer seed {seed}: spectrum difference {difference:.3f}")
     groups = {k: v for k, v in groups.items() if v}
     metrics = {
         key: compare(groups, key)
         for key in (
-            "psd_mid",
-            "psd_high",
+            "spectrum_difference",
             "profile_rms",
             "nn_median_diameters",
             "spot_offset_median_px",
@@ -418,26 +431,35 @@ def run_report(
         )
     }
     verdicts = []
-    gen_psd = metrics["psd_mid"].get("generator")
-    if gen_psd:
-        verdicts.append(
-            f"PSD mid-band {gen_psd['mean']:.3f} vs the 0.85 bar: "
-            f"{'met' if gen_psd['mean'] >= 0.85 else 'not met'}"
-        )
+    bar = spectrum_between_real_videos(real)
+    noise = float(np.mean([_difference(blurred_noise(p.shape), p) for p in real.png]))
+    score = metrics["spectrum_difference"]["generator"]["mean"]
+    verdicts.append(
+        f"bead-scale spectrum difference {score:.3f}, bar {bar:.3f} (real videos against each "
+        f"other): {'met' if score <= bar else 'not met'}"
+    )
+    verdicts.append(
+        f"control: blurred noise with no beads scores {noise:.3f}, which "
+        + ("misses the bar, as it must" if noise > bar else "MEETS THE BAR: the bar is too loose")
+    )
     if "old renderer" in groups:
-        for metric, higher in (("psd_mid", True), ("profile_rms", False)):
+        for metric in ("spectrum_difference", "profile_rms"):
             a, b = metrics[metric].get("generator"), metrics[metric].get("old renderer")
             if a and b:
                 verdicts.append(
                     f"{metric}: generator beats the old renderer beyond seed spread: "
-                    f"{beats(a, b, higher)}"
+                    f"{beats(a, b, higher_is_better=False)}"
                 )
     real_summary = summarize_set(cfg, real, profile)
     result = {
         "groups": list(groups),
         "metrics": metrics,
         "class_fractions": {g: [r["class_fractions"] for r in runs] for g, runs in groups.items()},
-        "real": {k: v for k, v in real_summary.items() if k != "bright_profile"},
+        "real": {
+            **{k: v for k, v in real_summary.items() if k != "bright_profile"},
+            "spectrum_difference": bar,
+        },
+        "blurred_noise_spectrum_difference": noise,
         "real_bright_profile": profile.tolist(),
         "generator_bright_profiles": [r.get("bright_profile") for r in groups["generator"]],
         "verdicts": verdicts,

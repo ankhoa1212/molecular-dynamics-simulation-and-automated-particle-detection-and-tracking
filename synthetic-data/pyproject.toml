@@ -13,6 +13,7 @@ dependencies = [
     "pandas>=2.0,<3",
     "miepython>=2.5",
     "trackers-common",
+    "detectors-common",
 ]
 
 [build-system]
@@ -24,6 +25,7 @@ packages = ["synthetic_data"]
 
 [tool.uv.sources]
 trackers-common = { path = "../trackers-common", editable = true }
+detectors-common = { path = "../detectors-common", editable = true }
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]

@@ -13,8 +13,10 @@ Physics (scalar, Abbe):
   and propagated to the focal plane.
 - The partially coherent image averages coherent images over a disk of directions (the
   condenser aperture, radius ``nac``) and over the wavelength band. Off-axis illumination
-  is that disk's centre moved to ``offset``; it shifts the bright spot, more so with
-  defocus, as in the real videos.
+  is that disk's centre moved to ``offset``; it shifts the bright spot within the bead,
+  as in the real videos. It also displaces a defocused bead's whole image, by about
+  depth x tan(tilt); ``Library.prepared`` takes that part out, so the crop centre is
+  where the bead is seen.
 - Every direction is computed once and added to every entry whose disk contains it.
 """
 
@@ -25,6 +27,7 @@ import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import cv2
 import numpy as np
 import scipy.fft as sfft
 from scipy import ndimage as ndi
@@ -256,18 +259,24 @@ class Library:
             raise ConfigError("library does not match config: " + "; ".join(diffs))
         return cls(spec, images, shift)
 
-    def blurred(self, sigma_px: float) -> "Library":
-        """A copy with every image blurred by a Gaussian of ``sigma_px``, spot sweep redone.
+    def prepared(self, blur_px: float) -> "Library":
+        """A copy ready for composition: blurred, recentred, with its spot-shift sweep.
 
-        Stands in for what the scalar Mie model leaves out: spherical aberration from
-        imaging beads in water through an oil objective, and the camera's own blur. Both
-        remove high-angle detail, so real beads lack the model's sharp edge fringes.
+        The Gaussian blur of ``blur_px`` stands in for what the scalar Mie model leaves
+        out: spherical aberration from imaging beads in water through an oil objective, and
+        the camera's own blur. Both remove high-angle detail, so real beads lack the model's
+        sharp edge fringes.
+
+        Each image is then moved so its visible centre (``visible_centre_px``) is the crop
+        centre. Labels, the centre contrast, the radial profile and the spot shift all read
+        the crop centre, and real beads are labeled and measured where they are seen.
         """
-        if sigma_px <= 0:
-            return self
-        images = ndi.gaussian_filter(
-            self.images, sigma=(0, 0, 0, sigma_px, sigma_px), mode="constant", cval=1.0
-        ).astype(np.float32)
+        images = self.images
+        if blur_px > 0:
+            images = ndi.gaussian_filter(
+                images, sigma=(0, 0, 0, blur_px, blur_px), mode="constant", cval=1.0
+            ).astype(np.float32)
+        images = recentred(images, visible_centre_px(self.spec, images))
         return Library(self.spec, images, spot_shift_sweep(self.spec, images))
 
     def nearest_index(self, values: tuple[float, ...], value: float, name: str) -> int:
@@ -290,6 +299,47 @@ class Library:
         if len(d) == 1:
             return self.images[0, a, b].astype(np.float64)
         return (1 - frac) * self.images[i0, a, b] + frac * self.images[i0 + 1, a, b]
+
+
+def visible_centre_px(spec: LibrarySpec, images: np.ndarray) -> np.ndarray:
+    """How far (px, along +x) every entry's bead is seen from the crop centre.
+
+    Light tilted by the illumination offset carries a bead's image sideways between the bead
+    and the focal plane, by depth x tan(tilt). The centre of the dark ring, fitted as in the
+    real videos (``measure.ring_centre``) from that position, refines it: near focus the ring
+    sits up to 4 px further on. Where the fit finds no ring, the geometric value stands.
+    """
+    from synthetic_data.measure import ring_centre  # local: measure imports appearance only
+
+    radius = spec.bead_radius_um / spec.pixel_um
+    c = spec.crop_px // 2
+    out = np.zeros(images.shape[:3])
+    for i, a, b in np.ndindex(*images.shape[:3]):
+        if spec.offsets_na[b] == 0:
+            continue  # on-axis light keeps the bead on the crop centre
+        tilt = math.asin(spec.offsets_na[b] / spec.n_medium)
+        shift = spec.depths_um[i] * math.tan(tilt) / spec.pixel_um
+        ring = ring_centre(images[i, a, b].astype(np.float64) - 1.0, (c + shift, c), radius)
+        out[i, a, b] = shift if ring is None else ring[0] - c
+    return out
+
+
+def recentred(images: np.ndarray, shift_px: np.ndarray) -> np.ndarray:
+    """``images`` (background 1) each moved by ``-shift_px`` along x, to sub-pixel."""
+    out = images.copy()
+    size = images.shape[-1]
+    for idx in np.ndindex(*images.shape[:3]):
+        if shift_px[idx] == 0:
+            continue
+        out[idx] = cv2.warpAffine(
+            images[idx],
+            np.array([[1.0, 0.0, -shift_px[idx]], [0.0, 1.0, 0.0]]),
+            (size, size),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=1.0,
+        )
+    return out
 
 
 def spot_shift_sweep(spec: LibrarySpec, images: np.ndarray) -> np.ndarray:

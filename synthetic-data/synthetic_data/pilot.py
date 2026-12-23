@@ -21,7 +21,9 @@ labels too; corrected validation labels are part of the label-fix treatment.
 Scoring matches predictions on the 100% Redo frames to the verified centres within
 half a diameter and reports recall per appearance class (the same label-free rule as
 everywhere else), precision and F1, as mean and spread over seeds. The visibility
-threshold comes from the 80% crops only; the 100% Redo frames are never tuned on (R18).
+threshold comes from the 80% crops only, and nothing is fitted to the 100% Redo frames
+(R18). They aren't fully unseen, though: group L's ring test (``dark_all_around``) was
+added after a check of the first pilot's false positives on them.
 """
 
 from __future__ import annotations
@@ -41,6 +43,8 @@ import pandas as pd
 import yaml
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
+
+from detectors_common.tiling import tile_starts
 
 from synthetic_data.appearance import (
     BRIGHT,
@@ -691,6 +695,61 @@ def score_against_verified(
     return score(predictions, verified_truth(cfg, log), match_radius_px(cfg))
 
 
+# Above this share of verified beads in overfull tiles, scores measure the detector's limit.
+MAX_CAPPED_SHARE = 0.01
+
+
+def tile_load(
+    truth: pd.DataFrame,
+    frame_size: tuple[int, int],
+    tile_size: int,
+    overlap: int,
+    max_detections: int,
+) -> dict:
+    """How far the verified beads overfill a detector that returns at most
+    ``max_detections`` per tile, on the tiles ``track.py`` cuts (``detect_with_tiling``).
+
+    ``capped_share`` is the share of beads in at least one tile holding more verified beads
+    than that. Such a tile's surplus beads are missed whatever the training data, so the
+    groups' scores converge on the limit. ``frame_size``: (width, height).
+    """
+    if not 0 <= overlap < tile_size:
+        raise ConfigError(f"tile overlap {overlap} must be from 0 to below tile size {tile_size}")
+    if max_detections < 1:
+        raise ConfigError(f"max detections per tile must be at least 1, got {max_detections}")
+    starts_x, starts_y = (tile_starts(n, tile_size, tile_size - overlap) for n in frame_size)
+    tiles = over = fullest = capped = 0
+    for _, rows in truth.groupby("frame"):
+        x, y = rows["x"].to_numpy(), rows["y"].to_numpy()
+        in_overfull = np.zeros(len(rows), dtype=bool)
+        for y0 in starts_y:
+            for x0 in starts_x:
+                inside = (x >= x0) & (x < x0 + tile_size) & (y >= y0) & (y < y0 + tile_size)
+                n = int(inside.sum())
+                tiles += 1
+                fullest = max(fullest, n)
+                if n > max_detections:
+                    over += 1
+                    in_overfull |= inside
+        capped += int(in_overfull.sum())
+    return {
+        "tile_size": tile_size,
+        "overlap": overlap,
+        "max_detections": max_detections,
+        "fullest_tile_beads": fullest,
+        "overfull_tile_share": over / max(tiles, 1),
+        "capped_share": capped / max(len(truth), 1),
+    }
+
+
+def verified_tile_load(
+    cfg: dict, tile_size: int, overlap: int, max_detections: int, log=print
+) -> dict:
+    """``tile_load`` of the verified frames the pilot is scored on."""
+    size = (get(cfg, "frame.width_px"), get(cfg, "frame.height_px"))
+    return tile_load(verified_truth(cfg, log), size, tile_size, overlap, max_detections)
+
+
 def _summary(runs: list[dict], key: str) -> tuple[float, float]:
     values = np.array([r[key] for r in runs], dtype=float)
     return float(np.nanmean(values)), (
@@ -799,7 +858,7 @@ def _gate(rare: Stats, f1: Stats) -> dict:
     }
 
 
-def verdict(results: dict[str, list[dict]]) -> dict:
+def verdict(results: dict[str, list[dict]], tiles: dict) -> dict:
     """Compare groups; a gap counts only beyond seed spread.
 
     The go/no-go gate (``gate``, and ``outcome``) is R22: S must beat A on faint + dark
@@ -807,6 +866,11 @@ def verdict(results: dict[str, list[dict]]) -> dict:
     Real faint and dark beads are under 2% of beads, so their sample size is reported with
     it. ``f1`` and ``rare_recall`` each describe the full S, L, A ordering, which tells
     whether a gain comes from the synthetic frames or from L's label fixes.
+
+    ``tiles`` (``tile_load``) says how the predictions were tiled. When more than
+    ``MAX_CAPPED_SHARE`` of the verified beads sat in tiles too full for the detector, every
+    outcome is "undetermined": the group scores are still reported, but they compare the
+    detector's limit rather than its training data.
     """
     missing = [g for g in ("A", "L", "S") if g not in results]
     if missing:
@@ -825,5 +889,15 @@ def verdict(results: dict[str, list[dict]]) -> dict:
     n_truth = first.get("n_truth", {})
     out["rare_beads_scored"] = int(n_truth.get(FAINT, 0) + n_truth.get(DARK, 0))
     out["gate"] = _gate(stats_by_key["rare_recall"], stats_by_key["f1"])
+    if tiles["capped_share"] > MAX_CAPPED_SHARE:
+        reason = (
+            f"undetermined: {tiles['capped_share']:.0%} of the verified beads sit in "
+            f"{tiles['tile_size']} px tiles holding more than the {tiles['max_detections']} "
+            f"beads the detector can return (up to {tiles['fullest_tile_beads']}); rerun the "
+            "models on smaller tiles"
+        )
+        out["gate"] = {"go": None, "outcome": reason}
+        for key in stats_by_key:
+            out[key]["outcome"] = reason
     out["outcome"] = out["gate"]["outcome"]
     return out

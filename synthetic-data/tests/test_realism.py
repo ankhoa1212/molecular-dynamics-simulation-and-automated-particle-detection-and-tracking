@@ -1,17 +1,21 @@
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 import yaml
 
+from synthetic_data.compose import stretch_to_uint8
 from synthetic_data.config import ConfigError, load_config
 from synthetic_data.realism import (
     FrameSet,
     beats,
     old_renderer_frames,
-    psd_against_real,
-    psd_similarity,
+    blurred_noise,
     real_bright_profile,
+    spectrum_against_real,
+    spectrum_between_real_videos,
+    spectrum_difference,
     summarize_set,
 )
 
@@ -20,40 +24,56 @@ from beads import bright, dark, frame
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _inputs():
-    rng = np.random.default_rng(0)
-    a = rng.normal(size=(96, 128))
-    b = np.cumsum(rng.normal(size=(96, 128)), axis=1)
-    yy, xx = np.mgrid[:96, :128]
-    c = np.sin(xx / 3.0) + np.cos(yy / 5.0) + 0.1 * rng.normal(size=(96, 128))
-    return a, b, c
+def _scene(shape, n, seed):
+    """An 8-bit toy frame with ``n`` bright beads at random places."""
+    rng = np.random.default_rng(seed)
+    centres = rng.uniform(30, np.array(shape[::-1]) - 30, size=(n, 2))
+    return stretch_to_uint8(frame(shape, [bright(tuple(c)) for c in centres], seed=seed))
 
 
-# Values from verification/compare_renders.py's compute_psd_similarity on the same inputs
-# (run in verification/.venv, 2026-11-25); the copy must agree.
-REFERENCE = [
-    (0.999999871167, 0.034157494157),
-    (0.999616801847, 0.636121353717),
-    (0.99960993781, 0.222726038965),
-    (1.0, 1.0),
-]
+def test_spectrum_difference_is_zero_for_the_same_frame_and_small_for_the_same_beads():
+    a, b = _scene((500, 600), 40, 1), _scene((500, 600), 40, 2)
+    assert spectrum_difference(a, a) == 0.0
+    assert spectrum_difference(a, b) < 0.4
 
 
-def test_psd_copy_matches_the_original():
-    a, b, c = _inputs()
-    for (x, y), expected in zip(((a, b), (b, c), (a, c), (c, c)), REFERENCE):
-        low, mid, high = psd_similarity(x, y)
-        assert (low, mid) == pytest.approx(expected, abs=1e-9)
-        assert np.isnan(high)
+def test_an_image_without_beads_misses_the_bar():
+    # The old mid-band correlation scored blurred noise 0.95 against its 0.85 bar.
+    scenes = [_scene((500, 600), n, seed) for seed, n in enumerate((20, 40, 40, 60))]
+    real = FrameSet("real", scenes, scenes, [20, 40, 40, 60], ["a", "a", "b", "b"])
+    bar = spectrum_between_real_videos(real)
+    noise = FrameSet("noise", [], [blurred_noise((500, 600))], [40])
+    beads = FrameSet("beads", [], [_scene((500, 600), 40, 9)], [40])
+    score = spectrum_against_real(noise, real)
+    assert score > 2 * bar and score > 2 * spectrum_against_real(beads, real)
 
 
-def test_real_frame_against_itself_scores_one_and_zero_profile_error():
+def test_beads_of_half_the_size_score_worse():
+    ref, same = _scene((500, 600), 40, 1), _scene((500, 600), 40, 2)
+    half = cv2.resize(_scene((1000, 1200), 40, 2), (600, 500), interpolation=cv2.INTER_AREA)
+    assert spectrum_difference(half, ref) > 1.5 * spectrum_difference(same, ref)
+
+
+def test_the_bar_compares_different_videos_only():
+    a, b = _scene((300, 300), 10, 1), _scene((300, 300), 10, 2)
+    real = FrameSet("real", [], [a, a, b], [10, 10, 11], ["v1", "v1", "v2"])
+    # a's nearest frame by count is its own twin (difference 0), which must not be used.
+    assert spectrum_between_real_videos(real) == pytest.approx(spectrum_difference(a, b))
+    with pytest.raises(ConfigError, match="two videos"):
+        spectrum_between_real_videos(FrameSet("real", [], [a, a], [10, 10], ["v1", "v1"]))
+
+
+def test_a_frame_too_small_for_bead_scale_periods_is_refused():
+    with pytest.raises(ValueError, match="200 px"):
+        spectrum_difference(np.zeros((150, 400)), np.zeros((150, 400)))
+
+
+def test_real_frame_against_itself_scores_zero_difference_and_profile_error():
     cfg = load_config()
     image = frame((400, 500), [bright((120.0, 150.0)), bright((360.0, 260.0))], seed=1)
     png = (255 * (image - image.min()) / np.ptp(image)).astype(np.uint8)
     real = FrameSet("real", [image], [png], [2])
-    psd = psd_against_real(real, real)
-    np.testing.assert_allclose(psd[0, :2], [1.0, 1.0])
+    assert spectrum_against_real(real, real) == 0.0
     profile = np.array(summarize_set(cfg, real, np.zeros(5))["bright_profile"])
     summary = summarize_set(cfg, real, profile)
     assert summary["profile_rms"] == pytest.approx(0.0, abs=1e-12)
@@ -79,8 +99,6 @@ def test_bright_centre_contrast_spread_tracks_bead_appearance_and_skips_dark_bea
 def test_old_renderer_gets_a_dump_path_that_works_from_its_own_directory(tmp_path, monkeypatch):
     import shutil
     import subprocess
-
-    import cv2
 
     from synthetic_data import realism
 
@@ -164,7 +182,7 @@ def test_missing_inputs_raise_clear_errors(tmp_path):
         old_renderer_frames(cfg, tmp_path / "dump.lammpstrj", 1, tmp_path / "old", 0)
 
 
-def test_fit_appearance_finds_the_blur_the_targets_came_from(small_library):
+def test_fit_appearance_finds_the_blur_the_targets_came_from(raw_library):
     # Targets: the pooled statistics of a uniform mix at blur 4. The best row must be blur 4
     # with near-zero residuals; the unblurred library must not fit as well.
     from synthetic_data.appearance import AppearanceRule
@@ -179,7 +197,7 @@ def test_fit_appearance_finds_the_blur_the_targets_came_from(small_library):
     from synthetic_data.realism import fit_appearance
 
     rule = AppearanceRule.from_config(load_config())
-    lib = small_library.blurred(4.0)
+    lib = raw_library.prepared(4.0)
     classes = optical_classes(lib, rule, 10.0)
     support = np.all(classes[:, 0, :] == "bright", axis=1)
     assert support.sum() >= 2
@@ -211,6 +229,6 @@ def test_fit_appearance_finds_the_blur_the_targets_came_from(small_library):
         targets,
     )
     assert max(exact.values()) < 1e-5  # percentile keys carry 6 significant digits
-    rows = fit_appearance(small_library, [0.0, 4.0], [0.7], rule, 10.0, targets, top=10)
+    rows = fit_appearance(raw_library, [0.0, 4.0], [0.7], rule, 10.0, targets, top=10)
     assert rows[0]["blur_px"] == 4.0 and rows[0]["score"] < 0.03
     assert rows[1]["blur_px"] == 0.0 and rows[1]["score"] > rows[0]["score"] + 0.02

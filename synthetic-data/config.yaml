@@ -28,7 +28,7 @@ optics:
   # aberration from imaging water through an oil objective, plus camera blur. Without it
   # beads show sharp edge fringes real ones lack. 5 px fits real bright beads best
   # (fit-appearance: spot offset and centre contrast distributions plus the isolated mean
-  # profile; score 0.111 at condenser NA 0.25, next 4 px at NA 0.4, 0.125; 2026-11-25).
+  # profile; score 0.097 at condenser NA 0.32, next 6 px at NA 0.32, 0.122; 2026-12-22).
   aberration_blur_px: 5.0
 
 labels:
@@ -46,12 +46,11 @@ library:
   # 0 to +1 um and +2 to +3 um, faint ones between, dark-centred ones below 0.
   depth_um: [-2.5, 3.0]
   depth_step_um: 0.1
-  # Real bright beads fit best at condenser NA 0.25-0.4 (fit-appearance: profile RMS
-  # 0.026-0.033; 0.48 and above score worse). The grid spans that fit with room on both
-  # sides; the lab's value is unknown (#63).
+  # Real bright beads fit best at condenser NA 0.32-0.4 (fit-appearance, 2026-12-22). The
+  # grid spans that fit with room on both sides; the lab's value is unknown (#63).
   condenser_na: [0.25, 0.32, 0.4, 0.48, 0.55, 0.7]
   # Off-axis illumination, NA units along +x (multiples of tilt_spacing_na). 0.2 NA moves
-  # the spot 4-12 px at bright-centred depths, covering the real 1.5 px median.
+  # the spot up to 7 px within the bead, covering the real 1.5 px median.
   offsets_na: [0.0, 0.05, 0.1, 0.15, 0.2]
   tilt_spacing_na: 0.05       # adjacent directions shift a 2.5 um defocused image ~2 px
   # 768 px (34.6 um) keeps field truncation under 2% RMS at every depth (512 px: 3.3%).
@@ -62,12 +61,16 @@ library:
 compose:
   # Frame composition (synthetic_data/compose.py). Real values from calibration/real-2um.yaml
   # (label-free measurements on 11 train/val videos, 110 frames).
-  condenser_na: [0.25, 0.32]        # best fits at 5 px blur (fit-appearance 0.111, 0.158)
+  # Best fits at 5 px blur (fit-appearance 0.097, 0.128; next 0.48 at 0.157, 0.25 at 0.220).
+  condenser_na: [0.32, 0.4]
   # Appearance mix per frame. Real frames are 98% bright; their faint and dark detections are
   # mostly noise and debris, not defocused beads, so the synthetic defocused beads (dark or
-  # faint with a light fringe) can't be checked against real ones. Training stays near the
-  # real mix and keeps a small share of them for robustness (decided 2026-11-25, #63).
-  class_mix: {bright: 0.9, faint: 0.05, dark: 0.05}
+  # faint with a light fringe) can't be checked against real ones. The mix matches the real
+  # shares, 0.5% faint and 1.3% dark (calibration class_fractions), until the reviewers'
+  # label check settles how many of those are beads (decided 2026-12-22, #63). These are
+  # shares of drawn beads. Neighbours' light makes most beads drawn faint look bright and a
+  # few bright ones look faint; `generate` prints the shares measured in its frames.
+  class_mix: {bright: 0.982, faint: 0.005, dark: 0.013}
   max_centre_contrast: 1.8          # real centre contrast p99 is 1.76; brighter is the caustic
   # Bright beads' depths and the per-frame illumination offset are not configured: they are
   # fitted (compose.py fit_bright_mix) so that, pooled over frames, the spot offset and
@@ -140,8 +143,10 @@ lammps:
   area_fractions: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
 
 verified:
-  # Human-verified labels (2026-11-25, RESULTS.zip). Both videos are evaluation only:
-  # removed from every training group and never measured or tuned on (R18).
+  # Human-verified labels (2026-11-25, RESULTS.zip). Both videos are evaluation only
+  # (R18): removed from every training group and never measured. The 80% crops tune
+  # the bead finder and visibility threshold. Nothing is fitted to the 100% Redo frames, but
+  # group L's ring test was added after checking the first pilot's false positives on them.
   dir: ../data/2um-human-verified
   evaluation_experiments:
     - "NaCl + 2um PS + Au Cit 100%"     # higher-concentration 100% Redo: full frames, scored

@@ -18,11 +18,22 @@ from synthetic_data.pilot import (
     score,
     score_against_verified,
     threshold_from_visibilities,
-    verdict,
+    tile_load,
     write_group,
 )
 from synthetic_data.realdata import ExcludedVideoError, experiment_splits
-from synthetic_data import verified
+from synthetic_data import pilot as pilot_module, verified
+
+
+def verdict(results, capped_share=0.0):
+    """The pilot's verdict, on tiles the detector can hold unless ``capped_share`` says not."""
+    tiles = {
+        "tile_size": 1024,
+        "max_detections": 300,
+        "fullest_tile_beads": 500 if capped_share else 200,
+        "capped_share": capped_share,
+    }
+    return pilot_module.verdict(results, tiles)
 
 
 @pytest.fixture
@@ -432,6 +443,49 @@ def test_s_equals_l_over_a_needs_s_to_beat_a():
         }
     )
     assert out["f1"]["outcome"].startswith("mixed")
+
+
+def _beads(n, box, frame=0):
+    """``n`` beads spread over ``box`` = (x0, y0, x1, y1)."""
+    rng = np.random.default_rng(n)
+    x0, y0, x1, y1 = box
+    return pd.DataFrame({"frame": frame, "x": rng.uniform(x0, x1, n), "y": rng.uniform(y0, y1, n)})
+
+
+def test_tile_load_counts_beads_in_tiles_past_the_detection_limit():
+    # 400 beads fill the left tile past the limit of 300; the right one holds 100.
+    truth = pd.concat([_beads(400, (0, 0, 90, 100)), _beads(100, (110, 0, 200, 100))])
+    load = tile_load(truth, (200, 100), 100, 0, 300)
+    assert load["fullest_tile_beads"] == 400
+    assert load["overfull_tile_share"] == 0.5
+    assert load["capped_share"] == pytest.approx(0.8)
+    # Exactly at the limit is fine, and smaller tiles spread the same beads out.
+    assert tile_load(truth, (200, 100), 100, 0, 400)["capped_share"] == 0.0
+    assert tile_load(truth, (200, 100), 50, 0, 300)["capped_share"] == 0.0
+    # A frame that fits in one tile is one tile, as detect_with_tiling treats it.
+    assert tile_load(truth, (200, 100), 200, 0, 300)["fullest_tile_beads"] == 500
+
+
+def test_tile_load_counts_each_frame_alone_and_refuses_impossible_tiles():
+    truth = pd.concat([_beads(200, (0, 0, 100, 100), f) for f in (0, 1)])
+    assert tile_load(truth, (100, 100), 100, 0, 300)["capped_share"] == 0.0
+    with pytest.raises(ConfigError, match="overlap"):
+        tile_load(truth, (100, 100), 100, 100, 300)
+
+
+def test_verdict_is_withheld_when_tiles_overflow_the_detector():
+    runs = {
+        "A": _runs([0.60, 0.61, 0.62], rare=[0.10, 0.11, 0.12]),
+        "L": _runs([0.60, 0.61, 0.62], rare=[0.10, 0.11, 0.12]),
+        "S": _runs([0.60, 0.61, 0.62], rare=[0.50, 0.51, 0.52]),
+    }
+    assert verdict(runs)["gate"]["go"] is True
+    assert verdict(runs, capped_share=0.01)["gate"]["go"] is True  # a stray dense spot
+    out = verdict(runs, capped_share=0.87)
+    assert out["gate"]["go"] is None
+    for outcome in (out["outcome"], out["f1"]["outcome"], out["rare_recall"]["outcome"]):
+        assert outcome.startswith("undetermined: 87%") and "300" in outcome
+    assert out["f1"]["by_group"]["S"]["mean"] == pytest.approx(0.61)  # scores still reported
 
 
 def test_gate_needs_rare_recall_over_a_without_losing_f1():

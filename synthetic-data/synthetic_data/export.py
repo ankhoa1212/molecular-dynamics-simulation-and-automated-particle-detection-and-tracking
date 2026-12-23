@@ -29,7 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from synthetic_data.compose import Frame, real_bright_targets, render_frame
+from synthetic_data.compose import CLASSES, Frame, real_bright_targets, render_frame
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
 from synthetic_data.geometry import lammps_dumps, random_scene
@@ -189,9 +189,9 @@ def _init_worker(cfg: dict) -> None:
 
 
 def load_library(cfg: dict) -> Library:
-    """The configured library, with ``optics.aberration_blur_px`` applied."""
+    """The configured library, prepared for composition (``Library.prepared``)."""
     library = Library.load(resolve_path(cfg, "library.file"), expected=LibrarySpec.from_config(cfg))
-    return library.blurred(get(cfg, "optics.aberration_blur_px"))
+    return library.prepared(get(cfg, "optics.aberration_blur_px"))
 
 
 def generate_one(cfg: dict, library: Library, out: Path, run: str, i: int) -> None:
@@ -228,6 +228,19 @@ def write_annotations(cfg: dict, out: Path, run: str, frames: range) -> Path:
     return path
 
 
+def measured_class_shares(out: Path, run: str, frames: range) -> dict[str, float]:
+    """Share of each appearance class among the run's in-frame beads, as measured in the
+    finished frames. It differs from ``compose.class_mix``, the shares beads are drawn at:
+    in dense scenes neighbours' light changes how a faint bead looks."""
+    counts = dict.fromkeys(CLASSES, 0)
+    for i in frames:
+        meta = json.loads(frame_paths(out, run, i)["metadata"].read_text())
+        for bead in meta["beads"]:
+            counts[bead["class"]] += bead["in_frame"]
+    total = max(sum(counts.values()), 1)
+    return {c: n / total for c, n in counts.items()}
+
+
 def export_run(
     cfg: dict, run: str, n_frames: int, workers: int = 1, library: Library | None = None, log=print
 ) -> Path:
@@ -253,4 +266,11 @@ def export_run(
             ):
                 if done % 25 == 0:
                     log(f"  frame {i} done ({done + 1}/{len(todo)})")
-    return write_annotations(cfg, out, run, range(n_frames))
+    path = write_annotations(cfg, out, run, range(n_frames))
+    shares = measured_class_shares(out, run, range(n_frames))
+    mix = get(cfg, "compose.class_mix")
+    log(
+        f"{run}: beads as measured in the frames (as drawn): "
+        + ", ".join(f"{c} {shares[c]:.2%} ({mix.get(c, 0):.2%})" for c in CLASSES)
+    )
+    return path

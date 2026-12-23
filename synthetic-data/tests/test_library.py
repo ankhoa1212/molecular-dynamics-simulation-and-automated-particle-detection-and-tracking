@@ -146,10 +146,9 @@ def test_bead_sits_on_the_crop_centre_for_either_canvas_parity(canvas_px):
 
 
 def test_blur_softens_edges_and_keeps_background(small):
-    blurred = small.blurred(5.0)
+    blurred = small.prepared(5.0)
     original = small.lookup(BRIGHT_DEPTH, 0.7, 0.0)
     soft = blurred.lookup(BRIGHT_DEPTH, 0.7, 0.0)
     assert np.abs(np.diff(soft, axis=1)).max() < 0.5 * np.abs(np.diff(original, axis=1)).max()
     assert soft[0, 0] == pytest.approx(1.0, abs=1e-3)  # far field stays at background
     assert blurred.spot_shift_px.shape == small.spot_shift_px.shape
-    assert small.blurred(0.0) is small

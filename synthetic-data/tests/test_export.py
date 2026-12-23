@@ -11,6 +11,7 @@ from synthetic_data.export import (
     experiment_name,
     export_run,
     frame_paths,
+    measured_class_shares,
     run_dir,
     write_annotations,
     write_frame,
@@ -131,6 +132,21 @@ def test_rerun_refuses_changed_inputs_and_stale_extra_frames(cfg, small_library)
     # The same inputs resume, and may extend the run.
     export_run(cfg, "fp", 3, library=small_library, log=lambda m: None)
     assert len(_coco(cfg, run_dir(cfg, "fp"), "fp", 3)["images"]) == 3
+
+
+def test_run_reports_the_class_shares_measured_in_its_frames(cfg, small_library):
+    lines = []
+    out = export_run(cfg, "t", 2, library=small_library, log=lines.append).parent
+    beads = [
+        b
+        for path in (out / "metadata").glob("*.json")
+        for b in json.loads(path.read_text())["beads"]
+        if b["in_frame"]
+    ]
+    shares = measured_class_shares(out, "t", range(2))
+    assert sum(shares.values()) == pytest.approx(1.0)
+    assert shares["dark"] == sum(b["class"] == "dark" for b in beads) / len(beads)
+    assert "measured" in lines[-1] and f"dark {shares['dark']:.2%}" in lines[-1]
 
 
 def test_run_fingerprint_follows_the_library_file_and_lammps_dumps(cfg, tmp_path):

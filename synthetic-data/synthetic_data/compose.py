@@ -6,10 +6,11 @@ among the library depths that give that class. Bright depths and the offset foll
 ``fit_bright_mix``, so pooled spot shifts and centre contrasts match the real ones.
 
 Each bead's library image is rotated so its bright spot points along the frame's
-offset direction, shifted to its sub-pixel centre, and its contrast (image - 1) is
-added to the canvas. The frame is background x (1 + canvas), with Poisson-like shot
-noise and read noise in 12-bit ADU, clipped at the camera ceiling, then min-max stretched
-to 8 bits exactly as ``data-setup/extract_frames.py`` does for the real frames.
+offset direction, shifted so the bead is seen at its sub-pixel scene position (which is
+also its label), and its contrast (image - 1) is added to the canvas. The frame is
+background x (1 + canvas), with Poisson-like shot noise and read noise in 12-bit ADU,
+clipped at the camera ceiling, then min-max stretched to 8 bits exactly as
+``data-setup/extract_frames.py`` does for the real frames.
 """
 
 from __future__ import annotations
@@ -202,7 +203,7 @@ def fit_bright_mix(
     ones (``targets``).
 
     Uniform depths do not: a bead's spot shift, brightness and outer fringe depend strongly
-    on its depth (at 0.6-0.8 um any offset moves the spot 6-7 px; at 2.7-3 um under 1 px, but
+    on its depth (at 0.6-0.8 um any offset moves the spot 5-7 px; at 2.5 um under 3 px, but
     with a light fringe one diameter out that real beads lack), and real beads sediment, so
     their depths cluster. The support is the depths bright at every offset, so a bead's
     depth never depends on the frame's offset. Depth is per bead and offset per frame, so
@@ -267,7 +268,7 @@ _MIX_CACHE: "weakref.WeakKeyDictionary[Library, dict]" = weakref.WeakKeyDictiona
 def bright_mix(cfg: dict, library: Library, classes: np.ndarray, nac_index: int) -> BrightMix:
     """``fit_bright_mix`` against the calibration file, computed once per library and NA."""
     if library.spot_shift_px is None:
-        raise ConfigError("library has no spot-shift sweep; rebuild it with build-library")
+        raise ConfigError("library has no spot-shift sweep; compose from Library.prepared")
     rule = AppearanceRule.from_config(cfg)
     path = resolve_path(cfg, "measure.calibration_file")
     key = (
@@ -323,9 +324,33 @@ def draw_frame_params(
     )
 
 
+def faint_intervals(centre: np.ndarray, column: np.ndarray, threshold: float) -> np.ndarray:
+    """Depth ranges, as (start, end) in bins, where a bead's centre contrast is faint.
+
+    ``centre``: centre contrast per depth bin; ``column``: the bins' classes. ``lookup``
+    interpolates images linearly in depth, so contrast is linear between two bins and the
+    range within ``threshold`` of zero is exact. It is narrower than a bin (contrast rises
+    steeply through focus), so picking whole faint bins can find none. Ranges beside an
+    unusable bin ("") are left out.
+    """
+    out = []
+    for i in range(len(centre) - 1):
+        if "" in (column[i], column[i + 1]):
+            continue
+        c0, slope = centre[i], centre[i + 1] - centre[i]
+        if slope == 0:
+            ends = (0.0, 1.0) if abs(c0) < threshold else (0.0, 0.0)
+        else:
+            ends = np.clip(sorted(((-threshold - c0) / slope, (threshold - c0) / slope)), 0, 1)
+        if ends[1] > ends[0]:
+            out.append((i + ends[0], i + ends[1]))
+    return np.array(out).reshape(-1, 2)
+
+
 def draw_depths(
     classes: np.ndarray,
     library: Library,
+    rule: AppearanceRule,
     nac_index: int,
     offset_index: int,
     mix: dict,
@@ -333,23 +358,40 @@ def draw_depths(
     rng: np.random.Generator,
     bright_weights: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per bead: optical class by ``mix``, then a depth among that class's bins: bright by
-    ``bright_weights`` (``BrightMix.depth_weights``) when given, otherwise uniformly."""
+    """Per bead: optical class by ``mix``, then a depth that gives that class: bright by
+    ``bright_weights`` (``BrightMix.depth_weights``) when given, dark uniformly over its
+    bins, faint uniformly over ``faint_intervals``. A class in ``mix`` that no depth gives
+    is an error; leaving it out would quietly change the mix."""
     depths = np.asarray(library.spec.depths_um)
     step = depths[1] - depths[0] if len(depths) > 1 else 0.0
     column = classes[:, nac_index, offset_index]
-    available = [c for c in CLASSES if mix.get(c, 0) > 0 and np.any(column == c)]
-    if not available:
-        raise ConfigError("no library depth gives any class in compose.class_mix")
-    weights = np.array([mix[c] for c in available], dtype=float)
-    chosen = rng.choice(len(available), size=n, p=weights / weights.sum())
+    wanted = [c for c in CLASSES if mix.get(c, 0) > 0]
+    if not wanted:
+        raise ConfigError("compose.class_mix has no class with a positive share")
+    centre = centre_contrasts(library, rule)[:, nac_index, offset_index]
+    faint = faint_intervals(centre, column, rule.centre_contrast_threshold)
+    missing = [c for c in wanted if not (len(faint) if c == FAINT else np.any(column == c))]
+    if missing:
+        raise ConfigError(
+            f"compose.class_mix asks for {', '.join(missing)} beads, but no usable library "
+            f"depth gives them at condenser NA {library.spec.condenser_nas[nac_index]}, "
+            f"offset {library.spec.offsets_na[offset_index]}"
+        )
+    weights = np.array([mix[c] for c in wanted], dtype=float)
+    chosen = rng.choice(len(wanted), size=n, p=weights / weights.sum())
     out = np.empty(n)
-    for k, cls in enumerate(available):
+    for k, cls in enumerate(wanted):
+        sel = chosen == k
+        if cls == FAINT:
+            width = faint[:, 1] - faint[:, 0]
+            pick = rng.choice(len(faint), size=sel.sum(), p=width / width.sum())
+            position = rng.uniform(faint[pick, 0], faint[pick, 1])
+            out[sel] = np.interp(position, np.arange(len(depths)), depths)
+            continue
         idx = np.flatnonzero(column == cls)
         p = None
         if cls == BRIGHT and bright_weights is not None and bright_weights[idx].sum() > 0:
             p = bright_weights[idx] / bright_weights[idx].sum()
-        sel = chosen == k
         bins = rng.choice(idx, size=sel.sum(), p=p)
         # Jitter within half a step, but only toward a neighbouring bin of the same class:
         # lookup interpolates linearly in depth, so blending toward another class (or an
@@ -360,7 +402,7 @@ def draw_depths(
             (bins < len(depths) - 1) & same[np.minimum(bins + 1, len(depths) - 1)], 0.5 * step, 0.0
         )
         out[sel] = depths[bins] + rng.uniform(down, up)
-    return out, np.array([available[k] for k in chosen], dtype=object)
+    return out, np.array([wanted[k] for k in chosen], dtype=object)
 
 
 def place_bead(
@@ -419,7 +461,7 @@ def render_frame(
     if depths is None:
         weights = bright_mix(cfg, library, classes, a).depth_weights
         depths, _ = draw_depths(
-            classes, library, a, b, comp["class_mix"], len(scene.xy), rng, weights
+            classes, library, rule, a, b, comp["class_mix"], len(scene.xy), rng, weights
         )
     canvas = np.zeros((h, w), dtype=np.float32)
     for (x, y), z in zip(scene.xy, depths):

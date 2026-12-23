@@ -21,7 +21,7 @@ from synthetic_data.realdata import ExcludedVideoError
         ["label-coverage"],
         ["pilot-calibrate"],
         ["pilot-build"],
-        ["pilot-score", "--predictions", "preds"],
+        ["pilot-score", "--predictions", "preds", "--tile-size", "704"],
         ["measure"],
     ],
 )
@@ -47,7 +47,7 @@ def test_input_errors_exit_2_with_one_line_instead_of_a_traceback(tmp_path, caps
 
 
 def test_pilot_score_refuses_an_empty_predictions_directory(tmp_path, capsys):
-    assert main(["pilot-score", "--predictions", str(tmp_path)]) == 2
+    assert main(["pilot-score", "--predictions", str(tmp_path), "--tile-size", "704"]) == 2
     assert "prediction files" in capsys.readouterr().err
 
 
@@ -91,10 +91,13 @@ def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, mon
     preds.mkdir()
     (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
     monkeypatch.setattr(pilot, "score_against_verified", lambda cfg, df, name, log: {"f1": 0.5})
-    assert main(["--config", str(path), "pilot-score", "--predictions", str(preds)]) == 0
+    monkeypatch.setattr(pilot, "verified_tile_load", lambda cfg, *tiles, log: {"tiles": tiles})
+    argv = ["pilot-score", "--predictions", str(preds), "--tile-size", "704"]
+    assert main(["--config", str(path), *argv]) == 0
     out = capsys.readouterr()
     report = json.loads(out.out)  # stdout is pure JSON
     assert "verdict" not in report and report["runs"]["A"][0]["f1"] == 0.5
+    assert report["tiles"] == {"tiles": [704, 100, 300]}
     assert "no verdict" in out.err
     assert json.loads((tmp_path / "pilot" / "verdict.json").read_text()) == report
 
@@ -102,8 +105,14 @@ def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, mon
 def test_pilot_score_refuses_a_backup_file_instead_of_counting_it_as_a_seed(tmp_path, capsys):
     (tmp_path / "S_seed1.csv").write_text("frame,x,y\n")
     (tmp_path / "S_seed1_old.csv").write_text("frame,x,y\n")
-    assert main(["pilot-score", "--predictions", str(tmp_path)]) == 2
+    assert main(["pilot-score", "--predictions", str(tmp_path), "--tile-size", "704"]) == 2
     assert "S_seed1_old.csv" in capsys.readouterr().err
+
+
+def test_pilot_score_needs_the_tile_size_the_predictions_used(tmp_path, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["pilot-score", "--predictions", str(tmp_path)])
+    assert error.value.code == 2 and "--tile-size" in capsys.readouterr().err
 
 
 def _config_at(tmp_path):
@@ -132,12 +141,13 @@ def test_json_commands_keep_progress_off_stdout(tmp_path, monkeypatch, capsys):
     preds.mkdir()
     (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
     monkeypatch.setattr(pilot, "score_against_verified", chatty({"f1": 0.5}))
+    monkeypatch.setattr(pilot, "verified_tile_load", chatty({"capped_share": 0.0}))
     monkeypatch.setattr(
         pilot, "calibrate_threshold", chatty({"identified": False, "equally_good_range": [1, 2]})
     )
     monkeypatch.setattr(pilot, "build_groups", chatty({"R": 1}))
     for argv in (
-        ["pilot-score", "--predictions", str(preds)],
+        ["pilot-score", "--predictions", str(preds), "--tile-size", "704"],
         ["pilot-calibrate"],
         ["pilot-build"],
     ):

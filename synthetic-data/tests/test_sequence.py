@@ -81,10 +81,10 @@ def test_start_depths_stay_spread_inside_the_range_not_piled_on_a_bound(cfg, sma
     rule = AppearanceRule.from_config(cfg)
     classes = optical_classes(small_library, rule, cfg["compose"]["max_centre_contrast"])
     # Bounds between the library's 0.5 um bins: only clipping could put a draw exactly on one.
-    cfg["sequence"]["depth_um"] = [-0.75, 0.25]
+    cfg["sequence"]["depth_um"] = [-0.75, 0.75]
     d = start_depths(cfg, small_library, classes, 0, 0, 4000, np.random.default_rng(0))
-    assert d.min() >= -0.75 and d.max() <= 0.25
-    on_bound = np.isclose(d, -0.75) | np.isclose(d, 0.25)
+    assert d.min() >= -0.75 and d.max() <= 0.75
+    on_bound = np.isclose(d, -0.75) | np.isclose(d, 0.75)
     assert on_bound.mean() < 0.01  # clipping would pile all out-of-range mass here
 
 

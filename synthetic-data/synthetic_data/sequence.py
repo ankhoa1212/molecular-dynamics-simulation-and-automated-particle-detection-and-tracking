@@ -143,6 +143,7 @@ def start_depths(
     depths, _ = draw_depths(
         in_range,
         library,
+        AppearanceRule.from_config(cfg),
         nac_index,
         offset_index,
         get(cfg, "compose.class_mix"),
