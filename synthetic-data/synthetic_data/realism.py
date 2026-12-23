@@ -30,7 +30,7 @@ import numpy as np
 import yaml
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import AppearanceRule, find_beads
+from synthetic_data.appearance import BRIGHT, FAINT, AppearanceRule, find_beads
 from synthetic_data.compose import (
     BrightTargets,
     real_bright_targets,
@@ -355,17 +355,21 @@ def real_bright_profile(cfg: dict) -> np.ndarray:
 
 
 def at_real_class_mix(cfg: dict) -> dict:
-    """``cfg`` with ``compose.class_mix`` set to the measured real class fractions.
+    """``cfg`` with ``compose.class_mix`` set to the measured real bright and faint fractions.
 
-    Training may use another mix (``compose.class_mix``), such as more faint and dark beads
-    for practice. Judging at the real mix compares the optics and scenes, not that choice.
+    Training may use another mix (``compose.class_mix``), such as more faint beads for
+    practice. Judging at the real mix compares the optics and scenes, not that choice. The
+    real dark-centred detections are left out: they are specks, not beads (README, Known
+    limits).
     """
     try:
         fractions = load_calibration(cfg)["class_fractions"]["value"]
     except KeyError as error:
         raise ConfigError("calibration file has no class fractions") from error
     out = copy.deepcopy(cfg)
-    out["compose"]["class_mix"] = {c: float(fractions[c]) for c in CLASSES}
+    beads = {BRIGHT: float(fractions[BRIGHT]), FAINT: float(fractions[FAINT])}
+    total = sum(beads.values())
+    out["compose"]["class_mix"] = {c: beads.get(c, 0.0) / total for c in CLASSES}
     return out
 
 

@@ -4,7 +4,7 @@ A sequence is consecutive frames of one U12 LAMMPS run seen through one fixed wi
 with one illumination setup (condenser NA, spot offset and direction, background drawn
 once). Every ``stride`` dumps make one camera frame; the stride makes isolated beads move
 the measured median displacement per frame. Each bead's depth follows a reflected random
-walk, so its appearance can drift bright -> faint -> dark while its track continues (AE4).
+walk, so its centre can drift from bright to grey while its track continues (AE4).
 
 Output under ``<output_dir>/sequences/<run>/``, in the formats ``verification/render.py``
 writes for ``verification/benchmark.py``:
@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
-from synthetic_data.appearance import AppearanceRule
+from synthetic_data.appearance import BRIGHT, AppearanceRule
 from synthetic_data.compose import (
     bright_mix,
     draw_depths,
@@ -133,9 +133,10 @@ def start_depths(
     n: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Each bead's first depth, drawn like a training frame's but only from library bins
-    inside ``sequence.depth_um``: out-of-range mass (much of the fitted bright mix sits at
-    2.5-3 um) is renormalized rather than piled onto the range's bound."""
+    """Each bead's first depth: a training frame's bright beads, but only from library bins
+    inside ``sequence.depth_um``. Out-of-range mass (much of the fitted bright mix sits at
+    2.5-3 um) is renormalized rather than piled onto the range's bound. Every bead starts
+    bright (99.5% are in a training frame); the depth walk brings the grey centres."""
     lo, hi = get(cfg, "sequence.depth_um")
     z = np.asarray(library.spec.depths_um)
     in_range = classes.copy()
@@ -146,7 +147,7 @@ def start_depths(
         AppearanceRule.from_config(cfg),
         nac_index,
         offset_index,
-        get(cfg, "compose.class_mix"),
+        {BRIGHT: 1.0},
         n,
         rng,
         bright_mix(cfg, library, classes, nac_index),

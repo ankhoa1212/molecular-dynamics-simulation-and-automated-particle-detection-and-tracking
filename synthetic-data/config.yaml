@@ -65,14 +65,14 @@ compose:
   # (label-free measurements on 11 train/val videos, 110 frames).
   # Best fits at 5 px blur (fit-appearance 0.107, 0.138; next 0.55 at 0.214, 0.48 at 0.224).
   condenser_na: [0.32, 0.4]
-  # Appearance mix per frame. Real frames are 98% bright; their faint and dark detections are
-  # mostly noise and debris, not defocused beads, so the synthetic defocused beads (dark or
-  # faint) can't be checked against real ones. The mix matches the real
-  # shares, 0.5% faint and 1.3% dark (calibration class_fractions), until the reviewers'
-  # label check settles how many of those are beads (decided 2026-12-22, #63). These are
-  # shares of drawn beads. Neighbours' light makes most beads drawn faint look bright and a
-  # few bright ones look faint; `generate` prints the shares measured in its frames.
-  class_mix: {bright: 0.982, faint: 0.005, dark: 0.013}
+  # Appearance mix per frame. No dark-centred beads (decided 2026-12-23, #63): the model draws
+  # them as solid dark discs 2.8 um wide, and nothing like that shows in the real videos. The
+  # 1.3% of real detections with a dark centre (calibration class_fractions) are mostly
+  # specks about 1 um wide. Faint beads (grey centre) keep the real 0.5%, though most real
+  # faint detections are noise. These are shares of drawn beads: neighbours' light makes most
+  # beads drawn faint look bright and a few bright ones look faint or dark; `generate`
+  # prints the shares measured in its frames.
+  class_mix: {bright: 0.995, faint: 0.005, dark: 0}
   max_centre_contrast: 1.8          # real centre contrast p99 is 1.76; brighter is the caustic
   # Bright beads' depths and the per-frame illumination offset are not configured: they are
   # fitted (compose.py fit_bright_mix) so that, pooled over frames, the spot offset and
@@ -93,11 +93,11 @@ compose:
   gain_adu_per_count: 0.289
 
 sequence:
-  # Tracked sequences (synthetic_data/sequence.py). Depth walks within this range: it spans
-  # bright (0 to +0.9 um), faint and dark-centred (below 0) appearances and stops short of
+  # Tracked sequences (synthetic_data/sequence.py). Depth walks within this range: from a grey
+  # centre at +0.1 um, just above the dark-centred depths no real bead shows, up to short of
   # the +1.0 to +1.9 um caustic, where beads at condenser NA 0.32-0.48 get far brighter
   # than any real bead.
-  depth_um: [-1.5, 0.9]
+  depth_um: [0.1, 0.9]
   # Vertical diffusion relative to lateral: beads near the coverslip are hindered more
   # across the wall than along it (about half, by the Faxen/Brenner corrections near 1 radius).
   vertical_diffusion_fraction: 0.5

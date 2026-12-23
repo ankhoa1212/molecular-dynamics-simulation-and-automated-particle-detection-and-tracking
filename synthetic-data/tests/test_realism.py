@@ -151,7 +151,11 @@ def test_realism_frames_use_the_real_class_mix_without_touching_the_training_con
     cfg["measure"]["calibration_file"] = str(calibration)
     training_mix = dict(cfg["compose"]["class_mix"])
     out = at_real_class_mix(cfg)
-    assert out["compose"]["class_mix"] == {"bright": 0.98, "faint": 0.005, "dark": 0.015}
+    # Real dark detections are specks, not beads, so their share goes to no bead class.
+    mix = out["compose"]["class_mix"]
+    assert mix["dark"] == 0
+    assert mix["bright"] == pytest.approx(0.98 / 0.985)
+    assert mix["faint"] == pytest.approx(0.005 / 0.985)
     assert cfg["compose"]["class_mix"] == training_mix
     calibration.write_text(yaml.safe_dump({}))
     with pytest.raises(ConfigError, match="class fractions"):

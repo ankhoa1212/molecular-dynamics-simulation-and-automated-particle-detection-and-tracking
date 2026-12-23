@@ -200,6 +200,17 @@ def test_frame_holds_all_classes_and_records_metadata(cfg, small_library):
     assert {"bright", "dark"} <= set(beads["class"])
 
 
+def test_the_config_draws_no_dark_centred_beads(small_library):
+    # No real bead looks like the model's dark-centred ones (decided 2026-12-23).
+    cfg = load_config()
+    assert cfg["compose"]["class_mix"]["dark"] == 0
+    # Sequence depths walk over their whole range, so it must stop short of the dark side.
+    rule = AppearanceRule.from_config(cfg)
+    centre = centre_contrasts(small_library, rule)[:, 0, :].min(axis=1)
+    lowest = np.interp(cfg["sequence"]["depth_um"][0], small_library.depths, centre)
+    assert lowest > -rule.centre_contrast_threshold
+
+
 def test_optical_classes_exclude_the_caustic(small_library):
     rule = AppearanceRule.from_config(load_config())
     classes = optical_classes(small_library, rule, max_centre_contrast=0.5)
