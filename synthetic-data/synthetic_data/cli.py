@@ -182,7 +182,7 @@ def _cmd_realism(args: argparse.Namespace) -> int:
 
 def _cmd_fit_appearance(args: argparse.Namespace) -> int:
     from synthetic_data.appearance import AppearanceRule
-    from synthetic_data.compose import clip_caps, real_bright_targets
+    from synthetic_data.compose import clip_caps, real_bright_targets, typical_light_ring
     from synthetic_data.library import Library, LibrarySpec
     from synthetic_data.realism import fit_appearance
 
@@ -197,6 +197,7 @@ def _cmd_fit_appearance(args: argparse.Namespace) -> int:
         real_bright_targets(cfg),
         clip_caps(cfg),
         args.top,
+        typical_light_ring(cfg),
     )
     for row in rows:
         print(json.dumps(row))

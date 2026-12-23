@@ -451,7 +451,7 @@ Reports are written to `lint-reports/` (pylint text, JSON, and a summary). Fix a
 
 ### Testing
 
-CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, `trackers-common/`, and `synthetic-data/` test suites on every push and PR, and blocks on failure — same as Black. Run them yourself before opening a PR:
+CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, `trackers-common/`, and `synthetic-data/` test suites on every push and PR, and blocks on failure - same as Black. Run them yourself before opening a PR:
 
 ```bash
 cd <subproject> && uv run pytest tests/ -v

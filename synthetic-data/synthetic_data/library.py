@@ -32,7 +32,7 @@ import numpy as np
 import scipy.fft as sfft
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import radial_profile
+from synthetic_data.appearance import light_ring, radial_profile
 from synthetic_data.config import ConfigError, get
 from synthetic_data.mie import scalar_amplitude
 
@@ -218,7 +218,11 @@ class Library:
     """A built library held in memory, with interpolating lookup."""
 
     def __init__(
-        self, spec: LibrarySpec, images: np.ndarray, spot_shift_px: np.ndarray | None = None
+        self,
+        spec: LibrarySpec,
+        images: np.ndarray,
+        spot_shift_px: np.ndarray | None = None,
+        light_ring: np.ndarray | None = None,
     ):
         expected = (
             len(spec.depths_um),
@@ -233,6 +237,7 @@ class Library:
         self.images = images
         self.depths = np.asarray(spec.depths_um)
         self.spot_shift_px = spot_shift_px
+        self.light_ring = light_ring
 
     def save(self, path: Path) -> None:
         path = Path(path)
@@ -259,8 +264,11 @@ class Library:
             raise ConfigError("library does not match config: " + "; ".join(diffs))
         return cls(spec, images, shift)
 
-    def prepared(self, blur_px: float) -> "Library":
-        """A copy ready for composition: blurred, recentred, with its spot-shift sweep.
+    def prepared(
+        self, blur_px: float, typical_ring: tuple[np.ndarray, np.ndarray] | None = None
+    ) -> "Library":
+        """A copy ready for composition: blurred, recentred, with its spot-shift and
+        light-ring sweeps, and its light rings lowered to the real beads'.
 
         The Gaussian blur of ``blur_px`` stands in for what the scalar Mie model leaves
         out: spherical aberration from imaging beads in water through an oil objective, and
@@ -270,6 +278,10 @@ class Library:
         Each image is then moved so its visible centre (``visible_centre_px``) is the crop
         centre. Labels, the centre contrast, the radial profile and the spot shift all read
         the crop centre, and real beads are labeled and measured where they are seen.
+
+        ``typical_ring`` (centre contrasts, ring heights; ``compose.typical_light_ring``)
+        lowers the light rings (``with_lowered_light_rings``). The ``light_ring`` sweep keeps
+        the heights the optics gave, so composition can refuse the depths ringed worst.
         """
         images = self.images
         if blur_px > 0:
@@ -277,7 +289,10 @@ class Library:
                 images, sigma=(0, 0, 0, blur_px, blur_px), mode="constant", cval=1.0
             ).astype(np.float32)
         images = recentred(images, visible_centre_px(self.spec, images))
-        return Library(self.spec, images, spot_shift_sweep(self.spec, images))
+        shift, ring = spot_shift_sweep(self.spec, images), light_ring_sweep(self.spec, images)
+        if typical_ring is not None:
+            images = with_lowered_light_rings(self.spec, images, *typical_ring)
+        return Library(self.spec, images, shift, ring)
 
     def nearest_index(self, values: tuple[float, ...], value: float, name: str) -> int:
         arr = np.asarray(values)
@@ -339,6 +354,49 @@ def recentred(images: np.ndarray, shift_px: np.ndarray) -> np.ndarray:
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=1.0,
         )
+    return out
+
+
+def light_ring_sweep(spec: LibrarySpec, images: np.ndarray) -> np.ndarray:
+    """Light-ring height (``appearance.light_ring``) of every entry, from the bead's edge to
+    1.5 diameters as for the real beads."""
+    radius = spec.bead_radius_um / spec.pixel_um
+    out = np.empty(images.shape[:3])
+    for idx in np.ndindex(*images.shape[:3]):
+        profile = radial_profile_of(images[idx].astype(np.float64), math.ceil(3 * radius))
+        out[idx] = light_ring(profile - 1.0, radius)
+    return out
+
+
+RING_FADE_RADII = 0.25  # width over which the lowering sets in, from the bead's edge out
+
+
+def with_lowered_light_rings(
+    spec: LibrarySpec, images: np.ndarray, centre_contrast: np.ndarray, height: np.ndarray
+) -> np.ndarray:
+    """``images`` (background 1) with the light beyond each bead's edge compressed to at most
+    the real beads' typical ring ``height`` at the entry's centre contrast (interpolated).
+
+    The model rings every bead at every depth and condenser NA: 0.03-0.06 around
+    bright-centred beads and 0.14-0.29 around dark-centred ones, against 0.02 and 0.01 in
+    the real videos. No choice of depth avoids that, so this is an empirical correction, not
+    optics. Light above background is compressed smoothly (h tanh(c / h)), fading in over
+    ``RING_FADE_RADII`` so a bright spot that reaches the edge keeps its shape. The bead
+    itself and everything darker than the background, dark ring included, are untouched.
+    """
+    radius = spec.bead_radius_um / spec.pixel_um
+    c = spec.crop_px // 2
+    y, x = np.ogrid[-c : c + 1, -c : c + 1]
+    r = np.hypot(x, y)
+    core = r <= radius / 3.0
+    u = np.clip((r - radius) / (RING_FADE_RADII * radius), 0.0, 1.0)
+    fade = (u * u * (3.0 - 2.0 * u)).astype(np.float32)
+    out = images.copy()
+    for idx in np.ndindex(*images.shape[:3]):
+        contrast = images[idx] - 1.0
+        h = max(float(np.interp(contrast[core].mean(), centre_contrast, height)), 1e-6)
+        excess = contrast - h * np.tanh(contrast / h)
+        out[idx] -= np.where(contrast > 0, fade * excess, 0.0).astype(np.float32)
     return out
 
 

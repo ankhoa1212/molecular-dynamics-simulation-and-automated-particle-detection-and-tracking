@@ -29,7 +29,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from synthetic_data.compose import CLASSES, Frame, real_bright_targets, render_frame
+from synthetic_data.compose import (
+    CLASSES,
+    Frame,
+    real_bright_targets,
+    render_frame,
+    typical_light_ring,
+)
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
 from synthetic_data.geometry import lammps_dumps, random_scene
@@ -89,6 +95,8 @@ def run_fingerprint(cfg: dict) -> str:
             "spot_offset_px": targets.spot_offset_px,
             "centre_contrast": targets.centre_contrast,
             "profile": targets.profile.round(6).tolist(),
+            "light_ring_max": targets.light_ring_max,
+            "typical_light_ring": [a.tolist() for a in typical_light_ring(cfg)],
         }
     except ConfigError:
         bright = None
@@ -191,7 +199,7 @@ def _init_worker(cfg: dict) -> None:
 def load_library(cfg: dict) -> Library:
     """The configured library, prepared for composition (``Library.prepared``)."""
     library = Library.load(resolve_path(cfg, "library.file"), expected=LibrarySpec.from_config(cfg))
-    return library.prepared(get(cfg, "optics.aberration_blur_px"))
+    return library.prepared(get(cfg, "optics.aberration_blur_px"), typical_light_ring(cfg))
 
 
 def generate_one(cfg: dict, library: Library, out: Path, run: str, i: int) -> None:

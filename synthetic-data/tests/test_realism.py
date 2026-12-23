@@ -219,11 +219,10 @@ def test_fit_appearance_finds_the_blur_the_targets_came_from(raw_library):
         centre_contrast={f"p{100 * q:.6g}": x for q, x in zip(cdf_c, xc)},
         profile=np.einsum("zbr,zb->r", profiles, w),
         light_ring_max=np.inf,
-        bead_radius_px=rule.bead_radius_px,
     )
     exact = mix_residuals(
         BrightMix(pz, pb, usable=support),
-        classes,
+        support,
         centre_contrasts(lib, rule),
         lib.spot_shift_px,
         profiles,

@@ -317,19 +317,51 @@ def _pct(values: np.ndarray, qs=(5, 25, 50, 75, 95)) -> dict:
     return {f"p{q}": round(float(np.percentile(values, q)), 4) for q in qs}
 
 
+# Centre-contrast edges between the groups ``typical_light_rings`` averages, inside the
+# class rule's faint band: dim to very bright beads.
+RING_CONTRAST_EDGES = (0.28, 0.5, 0.8, 1.1)
+MIN_RING_BEADS = 20
+
+
+def typical_light_rings(profiles: np.ndarray, rule: AppearanceRule) -> dict:
+    """The light ring beads of similar centre contrast share: the ring of their median radial
+    profile, per centre-contrast group. A single bead's ring peak is lifted by noise, which
+    the median profile averages out."""
+    core = max(1, round(rule.bead_radius_px / 3.0))
+    area = 2.0 * np.arange(core) + 1.0  # pixels per 1 px radius bin, up to a constant
+    centre = profiles[:, :core] @ area / area.sum()
+    t = rule.centre_contrast_threshold
+    group = np.digitize(centre, (-t, t, *RING_CONTRAST_EDGES))
+    out = {"n": [], "centre_contrast": [], "height": []}
+    for g in np.unique(group):
+        mine = group == g
+        if mine.sum() < MIN_RING_BEADS:
+            continue
+        height = light_ring(np.median(profiles[mine], axis=0), rule.bead_radius_px)
+        out["n"].append(int(mine.sum()))
+        out["centre_contrast"].append(round(float(np.median(centre[mine])), 4))
+        out["height"].append(round(max(height, 0.0), 4))
+    return out
+
+
 def light_ring_entry(stats: list[FrameStats], rule: AppearanceRule, sources: list[str]) -> dict:
-    """Light-ring height (``appearance.light_ring``) of the isolated beads, by class. The
-    bright p90 limits which depths synthetic bright beads may use (``compose``)."""
+    """Light-ring height (``appearance.light_ring``) of the isolated beads. By class: the
+    bright p90 limits which depths synthetic bright beads may use (``compose``). ``typical``,
+    by centre contrast: the height synthetic beads' rings are lowered to (``library``)."""
     value = {}
     for cls in CLASSES:
         rings = [light_ring(p, rule.bead_radius_px) for s in stats for p in s.profiles[cls]]
         if rings:
             value[cls] = {"n": len(rings), **_pct(rings, qs=(5, 25, 50, 75, 90, 95, 99))}
+    profiles = [p for s in stats for cls in CLASSES for p in s.profiles[cls]]
+    if profiles:
+        value["typical"] = typical_light_rings(np.array(profiles), rule)
     return _entry(
         value,
         "contrast (I - B) / B",
         "peak of each isolated bead's radial profile (3 px running mean) from the bead's edge "
-        "to 1.5 diameters, by class",
+        "to 1.5 diameters, by class; typical: the same for the median profile of beads of "
+        "similar centre contrast",
         sources,
     )
 

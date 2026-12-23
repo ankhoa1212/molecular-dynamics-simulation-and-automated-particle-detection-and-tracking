@@ -129,6 +129,29 @@ def test_light_rings_are_aggregated_by_class(rule):
     assert "dark" not in entry["value"] and entry["sources"] == ["toy"]
 
 
+def test_typical_light_ring_averages_noise_out_and_follows_brightness(rule):
+    # A single bead's ring peak is lifted by noise; the typical ring is that of the median
+    # profile of many beads of similar centre contrast.
+    r = np.arange(3 * math.ceil(RADIUS), dtype=float)
+    rng = np.random.default_rng(0)
+    stats = [_stats(1000.0, 30.0)]
+    for cls, centre, height in (
+        ("dark", -0.2, 0.005),
+        ("bright", 0.4, 0.01),
+        ("bright", 1.3, 0.03),
+    ):
+        clean = centre * np.exp(-((r / 8.0) ** 2))
+        clean = clean + height * np.exp(-(((r - 1.8 * RADIUS) / 12.0) ** 2))
+        for _ in range(200):
+            stats[0].profiles[cls].append(clean + rng.normal(0, 0.01, len(r)))
+    value = aggregate(stats, rule, ["toy"])["light_ring"]["value"]
+    assert value["bright"]["p50"] > 0.02  # noise included
+    typical = value["typical"]
+    assert typical["n"] == [200, 200, 200]
+    assert typical["centre_contrast"] == sorted(typical["centre_contrast"])
+    np.testing.assert_allclose(typical["height"], [0.005, 0.01, 0.03], atol=0.003)
+
+
 def test_calibration_file_records_provenance(tmp_path, rule):
     image = frame((300, 300), [bright((150.0, 150.0))], seed=4)
     record = aggregate([frame_statistics(image, rule, 4095)], rule, ["toy.tif pages [0]"])

@@ -1,4 +1,3 @@
-import copy
 import dataclasses
 
 import numpy as np
@@ -11,7 +10,6 @@ from synthetic_data.library import (
     build,
     disk_weight,
     radial_profile_of,
-    spot_shift_sweep,
     tilt_grid,
 )
 
@@ -143,6 +141,30 @@ def test_bead_sits_on_the_crop_centre_for_either_canvas_parity(canvas_px):
     )
     image = build(spec)[0, 0, 0]
     assert np.abs(image - image[::-1, ::-1]).max() < 1e-6 * np.abs(image - 1).max()
+
+
+def test_light_beyond_the_bead_is_lowered_to_the_typical_ring_and_nothing_else_changes(small):
+    # The model's rings are far stronger than real ones, worst around dark-centred beads.
+    # Heights by centre contrast: 0.005 when dark, 0.02 when bright.
+    natural = small.prepared(5.0)
+    limited = small.prepared(5.0, (np.array([-0.1, 0.5]), np.array([0.005, 0.02])))
+    radius = SMALL.bead_radius_um / SMALL.pixel_um
+    c = SMALL.crop_px // 2
+    y, x = np.ogrid[-c : c + 1, -c : c + 1]
+    on_bead = np.hypot(x, y) <= radius
+    np.testing.assert_array_equal(limited.images[..., on_bead], natural.images[..., on_bead])
+    darker = natural.images <= 1.0  # dark rings stay as they are, wherever they reach
+    np.testing.assert_array_equal(limited.images[darker], natural.images[darker])
+
+    far = np.hypot(x, y) > 1.3 * radius
+    dark, bright = _index(SMALL.depths_um, -1.0), _index(SMALL.depths_um, BRIGHT_DEPTH)
+    assert natural.images[dark, 0, 0][far].max() > 1.05
+    assert limited.images[dark, 0, 0][far].max() <= 1.005 + 1e-6
+    assert limited.images[bright, 0, 0][far].max() <= 1.02 + 1e-6
+    # What the optics gave is kept, so the depths with the worst rings can still be refused.
+    np.testing.assert_allclose(limited.light_ring, natural.light_ring)
+    assert natural.light_ring[dark, 0, 0] > 0.05
+    np.testing.assert_array_equal(limited.spot_shift_px, natural.spot_shift_px)
 
 
 def test_blur_softens_edges_and_keeps_background(small):

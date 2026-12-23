@@ -30,7 +30,7 @@ import numpy as np
 import yaml
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import BRIGHT, AppearanceRule, find_beads
+from synthetic_data.appearance import AppearanceRule, find_beads
 from synthetic_data.compose import (
     BrightTargets,
     real_bright_targets,
@@ -297,36 +297,36 @@ def fit_appearance(
     targets: BrightTargets,
     caps: np.ndarray | None = None,
     top: int = 10,
+    typical_ring: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> list[dict]:
     """Rank (blur, condenser NA) by how well the fitted bright mix (``fit_bright_mix``)
     reproduces the real bright beads: spot offset and centre contrast distributions and the
     isolated mean radial profile (label-free, R17). The score is the sum of the three
-    residuals (largest CDF errors and profile RMS, all on a 0-1 scale)."""
+    residuals (largest CDF errors and profile RMS, all on a 0-1 scale). ``typical_ring``:
+    see ``Library.prepared``."""
     from synthetic_data.compose import (
         centre_contrasts,
         fit_bright_mix,
         library_profiles,
         mix_residuals,
         optical_classes,
+        usable_bright_depths,
     )
 
     rows = []
     for blur in blurs:
-        lib = library.prepared(blur)
+        lib = library.prepared(blur, typical_ring)
         classes = optical_classes(lib, rule, max_centre_contrast)
         centres = centre_contrasts(lib, rule)
         for nac in condenser_nas:
             a = lib.spec.condenser_nas.index(nac)
             profiles = library_profiles(lib, a, len(targets.profile))
             try:
-                mix = fit_bright_mix(
-                    classes, centres, lib.spot_shift_px, profiles, a, targets, caps
-                )
+                usable = usable_bright_depths(classes, lib.light_ring, a, targets.light_ring_max)
+                mix = fit_bright_mix(usable, centres, lib.spot_shift_px, profiles, a, targets, caps)
             except ConfigError:
                 continue  # no usable bright depth here
-            res = mix_residuals(
-                mix, classes, centres, lib.spot_shift_px, profiles, a, targets, caps
-            )
+            res = mix_residuals(mix, usable, centres, lib.spot_shift_px, profiles, a, targets, caps)
             z = np.asarray(lib.spec.depths_um)
             rows.append(
                 {

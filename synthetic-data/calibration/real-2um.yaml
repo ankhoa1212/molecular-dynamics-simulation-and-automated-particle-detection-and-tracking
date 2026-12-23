@@ -907,9 +907,34 @@ light_ring:
       p90: 0.0323
       p95: 0.039
       p99: 0.0737
+    typical:
+      n:
+      - 270
+      - 46
+      - 211
+      - 33
+      - 95
+      - 290
+      - 394
+      centre_contrast:
+      - -0.1447
+      - 0.0047
+      - 0.0332
+      - 0.3725
+      - 0.7068
+      - 0.9338
+      - 1.3303
+      height:
+      - 0.0068
+      - 0.0103
+      - 0.0135
+      - 0.0145
+      - 0.0172
+      - 0.0211
+      - 0.0224
   unit: contrast (I - B) / B
-  method: peak of each isolated bead's radial profile (3 px running mean) from the bead's edge to 1.5
-    diameters, by class
+  method: 'peak of each isolated bead''s radial profile (3 px running mean) from the bead''s edge to 1.5
+    diameters, by class; typical: the same for the median profile of beads of similar centre contrast'
   sources:
   - 2um PS + Au Cit + NaCl 60% Light Intensity Trial 1_1_MMStack_Default.ome.tif pages [0, 33, 66, 99,
     132, 165, 198, 231, 264, 298]
@@ -933,4 +958,4 @@ light_ring:
     pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
   - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 80% Light Intensity_6_MMStack_Default.ome.tif
     pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
-  date: '2026-12-22'
+  date: '2026-12-23'

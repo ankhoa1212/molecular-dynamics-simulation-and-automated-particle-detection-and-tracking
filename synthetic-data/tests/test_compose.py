@@ -14,6 +14,7 @@ from synthetic_data.appearance import (
     AppearanceRule,
     find_beads,
     light_ring,
+    radial_profile,
 )
 from synthetic_data.compose import (
     FrameParams,
@@ -31,6 +32,8 @@ from synthetic_data.compose import (
     real_bright_targets,
     render_frame,
     stretch_to_uint8,
+    typical_light_ring,
+    usable_bright_depths,
 )
 from synthetic_data.config import ConfigError, load_config
 from synthetic_data.geometry import make_scene
@@ -222,8 +225,7 @@ def _known_mix_case(caps=None):
             for z, row in enumerate(centres)
         ]
     )
-    classes = np.full((6, 1, 3), BRIGHT, dtype=object)
-    classes[5] = DARK
+    usable = np.arange(6) < 5
     shifts6 = np.vstack([shifts, np.full((1, 3), np.nan)])[:, None, :]
     centres6 = np.vstack([centres, np.full((1, 3), -0.4)])[:, None, :]
     profiles6 = np.vstack([profiles, np.zeros((1, 3, 12))])
@@ -240,32 +242,31 @@ def _known_mix_case(caps=None):
             [np.einsum("zbr,zb->r", np.minimum(profiles, cap), w) for cap in caps_], axis=0
         ),
         light_ring_max=np.inf,
-        bead_radius_px=4.0,
     )
-    return classes, centres6, shifts6, profiles6, targets
+    return usable, centres6, shifts6, profiles6, targets
 
 
 def test_fit_bright_mix_reproduces_the_statistics_of_a_known_mix():
-    classes, centres, shifts, profiles, targets = _known_mix_case()
-    mix = fit_bright_mix(classes, centres, shifts, profiles, 0, targets)
+    usable, centres, shifts, profiles, targets = _known_mix_case()
+    mix = fit_bright_mix(usable, centres, shifts, profiles, 0, targets)
     assert mix.depth_weights[5] == 0.0  # off the support: never bright
     assert mix.depth_weights.sum() == pytest.approx(1.0)
     assert mix.offset_weights.sum() == pytest.approx(1.0)
     assert np.all(mix.depth_weights >= 0) and np.all(mix.offset_weights >= 0)
-    res = mix_residuals(mix, classes, centres, shifts, profiles, 0, targets)
+    res = mix_residuals(mix, usable, centres, shifts, profiles, 0, targets)
     assert res["spot_offset_cdf"] < 0.01 and res["centre_contrast_cdf"] < 0.01
     assert res["profile_rms"] < 0.005
 
 
 def test_fit_models_the_camera_clip_the_real_targets_were_measured_under():
     caps = np.array([0.8, 1.2])  # ceiling / background - 1 for two backgrounds
-    classes, centres, shifts, profiles, targets = _known_mix_case(caps)
-    clipped = fit_bright_mix(classes, centres, shifts, profiles, 0, targets, caps)
-    res = mix_residuals(clipped, classes, centres, shifts, profiles, 0, targets, caps)
+    usable, centres, shifts, profiles, targets = _known_mix_case(caps)
+    clipped = fit_bright_mix(usable, centres, shifts, profiles, 0, targets, caps)
+    res = mix_residuals(clipped, usable, centres, shifts, profiles, 0, targets, caps)
     assert res["centre_contrast_cdf"] < 0.01 and res["profile_rms"] < 0.005
     # Ignoring the clip, the same targets can't be met as well.
-    unclipped = fit_bright_mix(classes, centres, shifts, profiles, 0, targets)
-    res_u = mix_residuals(unclipped, classes, centres, shifts, profiles, 0, targets, caps)
+    unclipped = fit_bright_mix(usable, centres, shifts, profiles, 0, targets)
+    res_u = mix_residuals(unclipped, usable, centres, shifts, profiles, 0, targets, caps)
     assert (
         res_u["centre_contrast_cdf"] + res_u["profile_rms"]
         > res["centre_contrast_cdf"] + res["profile_rms"]
@@ -273,13 +274,13 @@ def test_fit_models_the_camera_clip_the_real_targets_were_measured_under():
 
 
 def test_mix_residuals_flag_a_wrong_mix():
-    classes, centres, shifts, profiles, targets = _known_mix_case()
+    usable, centres, shifts, profiles, targets = _known_mix_case()
     wrong = BrightMix(
         depth_weights=np.array([0, 0, 1.0, 0, 0, 0]),
         offset_weights=np.array([0, 0, 1.0]),
         usable=np.arange(6) < 5,
     )
-    res = mix_residuals(wrong, classes, centres, shifts, profiles, 0, targets)
+    res = mix_residuals(wrong, usable, centres, shifts, profiles, 0, targets)
     assert res["centre_contrast_cdf"] > 0.3 and res["profile_rms"] > 0.1
 
 
@@ -363,7 +364,8 @@ def _ring_limited(small_library, limit):
     targets = replace(real_bright_targets(load_config()), light_ring_max=limit)
     profiles = library_profiles(small_library, 0, len(targets.profile))
     centres = centre_contrasts(small_library, rule)
-    mix = fit_bright_mix(classes, centres, small_library.spot_shift_px, profiles, 0, targets)
+    usable = usable_bright_depths(classes, small_library.light_ring, 0, targets.light_ring_max)
+    mix = fit_bright_mix(usable, centres, small_library.spot_shift_px, profiles, 0, targets)
     return rule, classes, mix
 
 
@@ -419,8 +421,36 @@ def test_calibration_without_a_light_ring_asks_for_a_new_measurement(cfg, tmp_pa
     path = tmp_path / "old.yaml"
     path.write_text(yaml.safe_dump(record))
     cfg["measure"]["calibration_file"] = str(path)
-    with pytest.raises(ConfigError, match="light_ring.*measure"):
-        real_bright_targets(cfg)
+    for read in (real_bright_targets, typical_light_ring):
+        with pytest.raises(ConfigError, match="light_ring.*measure"):
+            read(cfg)
+
+
+def test_depths_are_refused_for_the_ring_the_optics_gave_not_the_lowered_one(raw_library):
+    rule = AppearanceRule.from_config(load_config())
+    lowered = raw_library.prepared(0.0, (np.array([0.0]), np.array([0.001])))
+    classes = optical_classes(lowered, rule, max_centre_contrast=10.0)
+    usable = usable_bright_depths(classes, lowered.light_ring, 0, 0.045)
+    assert not usable[raw_library.spec.depths_um.index(0.5)]  # its own ring is 0.055
+    assert usable[raw_library.spec.depths_um.index(1.0)]
+
+
+@pytest.mark.parametrize("depth", [-1.0, 1.0])
+def test_no_light_ring_shows_around_a_rendered_bead(cfg, raw_library, depth):
+    # End to end: one bead on a plain background, dark-centred and bright-centred.
+    library = raw_library.prepared(5.0, typical_light_ring(cfg))
+    frame = render_frame(
+        cfg,
+        library,
+        _scene(cfg, np.array([(240.0, 160.0)])),
+        np.random.default_rng(0),
+        _params(noise=False),
+        depths=np.array([depth]),
+    )
+    adu = frame.adu.astype(float)
+    background = np.median(adu)
+    profile = radial_profile(adu / background - 1.0, (240.0, 160.0), 58)
+    assert light_ring(profile, AppearanceRule.from_config(cfg).bead_radius_px) < 0.025
 
 
 def test_drawn_offsets_follow_the_fitted_weights_and_the_fit_is_cached(cfg, small_library):

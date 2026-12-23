@@ -29,7 +29,6 @@ from synthetic_data.appearance import (
     FAINT,
     AppearanceRule,
     core_offsets,
-    light_ring,
     measure_beads,
 )
 from synthetic_data.config import ConfigError, get, resolve_path
@@ -105,7 +104,6 @@ class BrightTargets:
     centre_contrast: dict  # percentiles of the centre contrast
     profile: np.ndarray  # mean contrast of isolated bright beads per 1 px radius bin from 0
     light_ring_max: float  # strongest light ring (``appearance.light_ring``) a depth may give
-    bead_radius_px: float  # the bead edge that ring is measured from
 
 
 # Real centre-contrast percentiles used as targets: p1-p5 hold the 2% dark and faint
@@ -126,11 +124,23 @@ def real_bright_targets(cfg: dict) -> BrightTargets:
             centre_contrast={k: contrast[k] for k in CONTRAST_PERCENTILES},
             profile=np.array(record["isolated_radial_profile"]["value"]["bright"]["mean"]),
             light_ring_max=record["light_ring"]["value"]["bright"][LIGHT_RING_PERCENTILE],
-            bead_radius_px=AppearanceRule.from_config(cfg).bead_radius_px,
         )
     except KeyError as error:
         raise ConfigError(
             f"calibration file lacks {error}; rerun `python -m synthetic_data.cli measure`"
+        ) from error
+
+
+def typical_light_ring(cfg: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Real beads' typical light-ring height by centre contrast, as (centre contrasts,
+    heights), from the calibration file; ``Library.prepared`` lowers the model's rings to it."""
+    try:
+        typical = load_calibration(cfg)["light_ring"]["value"]["typical"]
+        return np.array(typical["centre_contrast"]), np.array(typical["height"])
+    except KeyError as error:
+        raise ConfigError(
+            f"calibration file lacks {error} (typical light_ring); rerun "
+            "`python -m synthetic_data.cli measure`"
         ) from error
 
 
@@ -156,30 +166,31 @@ PROFILE_STEP_PX = 3  # profile radii used by the fit: every 3 px, as the profile
 
 
 def usable_bright_depths(
-    classes: np.ndarray, profiles: np.ndarray, nac_index: int, targets: BrightTargets
+    classes: np.ndarray, rings: np.ndarray, nac_index: int, light_ring_max: float
 ) -> np.ndarray:
     """Mask (n_depths,) of the depths bright beads may use at one condenser NA: bright, and
-    with a light ring no stronger than real bright beads show, at every offset.
+    with a light ring no stronger than real bright beads show, at every offset. ``rings``:
+    ``Library.light_ring``, the heights the optics gave, before they are lowered.
 
     From about 0 to +0.3 um the model gives a dim centre inside a light ring of 0.08-0.19.
-    Real dim beads have no such ring, but the pooled statistics barely register a minority
-    of them, so the fit would use these depths to supply its dim beads.
+    Real dim beads have no such ring, nor the sharp dark edge inside it, which lowering the
+    ring leaves. The pooled statistics barely register a minority of such beads, so the fit
+    would use these depths to supply its dim beads.
     """
     bright = np.all(classes[:, nac_index, :] == BRIGHT, axis=1)
     if not bright.any():
         raise ConfigError("no library depth is bright-centred at every offset")
-    rings = np.apply_along_axis(light_ring, -1, profiles, targets.bead_radius_px)
-    usable = bright & np.all(rings <= targets.light_ring_max, axis=1)
+    usable = bright & np.all(rings[:, nac_index, :] <= light_ring_max, axis=1)
     if not usable.any():
         raise ConfigError(
-            f"no bright library depth has a light ring within {targets.light_ring_max} "
+            f"no bright library depth has a light ring within {light_ring_max} "
             "(calibration light_ring)"
         )
     return usable
 
 
 def _mix_terms(
-    classes: np.ndarray,
+    usable: np.ndarray,
     centres: np.ndarray,
     shifts: np.ndarray,
     profiles: np.ndarray,
@@ -192,7 +203,7 @@ def _mix_terms(
     linear in p(z) for fixed p(b) and vice versa. ``caps``: the camera ceiling as contrast
     over the frames' backgrounds (``clip_caps``); contrast and profile are then averaged
     over those clips, as the real ones were measured on clipped frames."""
-    support = np.flatnonzero(usable_bright_depths(classes, profiles, nac_index, targets))
+    support = np.flatnonzero(usable)
     s = np.abs(shifts[support, nac_index, :])  # (Z, B)
     measurable = np.isfinite(s)
     sp, sx = _percentile_points(targets.spot_offset_px)
@@ -219,7 +230,7 @@ def _mix_terms(
 
 
 def fit_bright_mix(
-    classes: np.ndarray,
+    usable: np.ndarray,
     centres: np.ndarray,
     shifts: np.ndarray,
     profiles: np.ndarray,
@@ -235,14 +246,14 @@ def fit_bright_mix(
     Uniform depths do not: a bead's spot shift, brightness and outer fringe depend strongly
     on its depth (at 0.6-0.8 um any offset moves the spot 5-7 px; at 2.5 um under 3 px, but
     with a light fringe one diameter out that real beads lack), and real beads sediment, so
-    their depths cluster. The support is ``usable_bright_depths``, judged at every offset, so
+    their depths cluster. ``usable`` is ``usable_bright_depths``, judged at every offset, so
     a bead's depth never depends on the frame's offset. Depth is per bead and offset per frame, so
     each pooled statistic is bilinear; with one factor fixed it is linear in the other, and
     alternating simplex-constrained NNLS solves it. ``centres``, ``shifts``: (n_depths,
     n_nac, n_offsets); ``profiles``: (n_depths, n_offsets, n) at ``nac_index``; ``caps``:
     see ``_mix_terms``.
     """
-    support, terms = _mix_terms(classes, centres, shifts, profiles, nac_index, targets, caps)
+    support, terms = _mix_terms(usable, centres, shifts, profiles, nac_index, targets, caps)
     target = np.concatenate([t for _, _, t in terms])
     stacked = np.concatenate([x for _, x, _ in terms])  # (K, Z, B)
     pz = np.full(len(support), 1.0 / len(support))
@@ -250,15 +261,14 @@ def fit_bright_mix(
     for _ in range(iterations):
         pz = _simplex_nnls(stacked @ pb, target)
         pb = _simplex_nnls(np.einsum("kzb,z->kb", stacked, pz), target)
-    depth_weights = np.zeros(classes.shape[0])
+    depth_weights = np.zeros(len(usable))
     depth_weights[support] = pz
-    usable = np.isin(np.arange(classes.shape[0]), support)
     return BrightMix(depth_weights=depth_weights, offset_weights=pb, usable=usable)
 
 
 def mix_residuals(
     mix: BrightMix,
-    classes: np.ndarray,
+    usable: np.ndarray,
     centres: np.ndarray,
     shifts: np.ndarray,
     profiles: np.ndarray,
@@ -268,7 +278,7 @@ def mix_residuals(
 ) -> dict:
     """How far the mix's pooled statistics are from the targets: the largest CDF error at
     the measured percentiles (shift, contrast) and the profile RMS."""
-    support, terms = _mix_terms(classes, centres, shifts, profiles, nac_index, targets, caps)
+    support, terms = _mix_terms(usable, centres, shifts, profiles, nac_index, targets, caps)
     w = mix.depth_weights[support][:, None] * mix.offset_weights[None, :]
     out = {}
     for name, x, t in terms:
@@ -298,8 +308,8 @@ _MIX_CACHE: "weakref.WeakKeyDictionary[Library, dict]" = weakref.WeakKeyDictiona
 
 def bright_mix(cfg: dict, library: Library, classes: np.ndarray, nac_index: int) -> BrightMix:
     """``fit_bright_mix`` against the calibration file, computed once per library and NA."""
-    if library.spot_shift_px is None:
-        raise ConfigError("library has no spot-shift sweep; compose from Library.prepared")
+    if library.spot_shift_px is None or library.light_ring is None:
+        raise ConfigError("library has no spot-shift or light-ring sweep; use Library.prepared")
     rule = AppearanceRule.from_config(cfg)
     path = resolve_path(cfg, "measure.calibration_file")
     key = (
@@ -314,7 +324,7 @@ def bright_mix(cfg: dict, library: Library, classes: np.ndarray, nac_index: int)
     if key not in cache:
         targets = real_bright_targets(cfg)
         cache[key] = fit_bright_mix(
-            classes,
+            usable_bright_depths(classes, library.light_ring, nac_index, targets.light_ring_max),
             centre_contrasts(library, rule),
             library.spot_shift_px,
             library_profiles(library, nac_index, len(targets.profile)),

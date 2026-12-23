@@ -1,4 +1,3 @@
-import numpy as np
 import pytest
 
 from synthetic_data.library import Library, LibrarySpec, build
