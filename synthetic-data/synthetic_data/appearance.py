@@ -10,9 +10,10 @@ everywhere:
   it ignores smooth structure, so beads barely bias it.
 - ``find_beads``: trackpy's ``locate`` run twice on the contrast map, once for bright
   cores and once (inverted) for dark-centred beads, merged. On the verified 80% crops it
-  finds 90% of the reviewers' beads within half a diameter, about LodeSTAR's coverage.
-  Weak bright-pass candidates must sit inside a closed dark ring and dark-pass ones must
-  be evenly darker in the core, which rejects the gaps and plateaus between beads.
+  finds 89% of the reviewers' beads within half a diameter, about LodeSTAR's coverage.
+  A bright-pass candidate must stand above a dip on every side (faint ones inside a closed
+  dark ring) and a dark-pass one must be evenly darker in the core, which rejects the
+  empty background, gaps and plateaus between beads.
   Detections that stand out less than ``min_visibility`` from noise are dropped.
 - ``measure_beads``: per bead, the centre contrast (mean over r < R/3), the visibility
   (peak |I - B| over noise sigma, after a 1 px blur) and the appearance class.
@@ -45,6 +46,7 @@ class AppearanceRule:
     centre_contrast_threshold: float = 0.02
     faint_visibility: float = 3.0
     min_visibility: float = 2.0
+    min_side_dip: float = 0.04
 
     @classmethod
     def from_config(cls, cfg: dict) -> "AppearanceRule":
@@ -106,19 +108,26 @@ def find_beads(
     contrast = frame / background - 1.0
     radius = rule.bead_radius_px
     bright = _locate(contrast, rule)
-    # Keep clearly bright-centred candidates, and weaker ones only inside a closed dark ring
-    # (faint beads); this drops the plateau between separated beads without losing beads
-    # in dense packing, where neighbours' cores break up a real bead's ring.
+    # Keep bright-centred candidates that stand above a dip on every side, and weaker ones
+    # only inside a closed dark ring (faint beads). Centre contrast alone is not enough:
+    # dark rings pull the local background down, so bare background near beads sits 2-10%
+    # above it. The dip is relative to the centre, not to the background, because in dense
+    # packing the gap between two beads can be brighter than the background.
     if len(bright):
         centre = measure_beads(frame, bright, rule, noise, background).centre_contrast
         keep = [
-            centre[i] >= rule.centre_contrast_threshold
+            (
+                centre[i] >= rule.centre_contrast_threshold
+                and _smallest_side_dip(contrast, c, radius) > rule.min_side_dip
+            )
             or _has_closed_dark_ring(contrast, c, radius, noise / float(np.median(background)))
             for i, c in enumerate(bright)
         ]
         bright = bright[np.array(keep, dtype=bool)].reshape(-1, 2)
     dark = _locate(-contrast, rule)
-    dark = dark[[_is_round_dark_bead(contrast, c, radius) for c in dark]].reshape(-1, 2)
+    dark = dark[
+        [_is_round_dark_bead(contrast, c, radius, rule.min_side_dip) for c in dark]
+    ].reshape(-1, 2)
     if len(bright) and len(dark):
         # A dark-centred bead's bright halo shows up as bright-pass fragments on its ring,
         # within half a diameter; real neighbours can't sit that close, so drop them.
@@ -156,6 +165,24 @@ def _sector_means(
         if usable.sum() >= 0.5 * sel.sum():
             out[k] = values[usable].mean()
     return out
+
+
+def _smallest_side_dip(contrast: np.ndarray, centre: np.ndarray, radius: float) -> float:
+    """How far the contrast falls from a candidate's centre to the darkest band near its
+    edge, on the side where it falls least.
+
+    Eight sides, each with bands 3 px wide between 0.6 and 1.4 radii: a bead's dark outline
+    is thin near focus and wide away from it, and sits at different radii. A bead falls off
+    on every side; empty background beside beads falls off only toward them. At the frame
+    edge only the in-frame sides count, and at least four are needed.
+    """
+    core = _sector_means(contrast, centre, 0.0, radius / 3.0, sectors=1)[0]
+    starts = np.arange(0.6 * radius, 1.4 * radius - 3.0, 3.0)
+    bands = np.array([_sector_means(contrast, centre, r, r + 3.0) for r in starts])
+    bands = bands[:, np.all(np.isfinite(bands), axis=0)]
+    if not np.isfinite(core) or bands.shape[1] < 4:
+        return 0.0
+    return float(core - bands.min(axis=0).max())
 
 
 def _has_closed_dark_ring(
@@ -216,12 +243,15 @@ def dark_all_around(
     return out
 
 
-def _is_round_dark_bead(contrast: np.ndarray, centre: np.ndarray, radius: float) -> bool:
+def _is_round_dark_bead(
+    contrast: np.ndarray, centre: np.ndarray, radius: float, min_depth: float
+) -> bool:
     """True if a dark-pass candidate looks like a dark-centred bead, not a gap between beads.
 
     A dark-centred bead is darker in its core than around it, evenly in every direction.
     The dark gap between bright beads is surrounded unevenly: its inner annulus crosses
-    neighbouring beads' rings in some directions and not others.
+    neighbouring beads' rings in some directions and not others. ``min_depth`` keeps out
+    noise on flat background.
     """
     core = _sector_means(contrast, centre, 0.0, radius / 3.0, sectors=1)[0]
     means = _sector_means(contrast, centre, 0.5 * radius, 0.9 * radius)
@@ -229,7 +259,7 @@ def _is_round_dark_bead(contrast: np.ndarray, centre: np.ndarray, radius: float)
     if not np.isfinite(core) or len(means) < 4:
         return False
     depth = means.mean() - core
-    return bool(depth > 0 and means.std() < 0.5 * depth)
+    return bool(depth > min_depth and means.std() < 0.5 * depth)
 
 
 def _disk_offsets(radius: float) -> tuple[np.ndarray, np.ndarray]:

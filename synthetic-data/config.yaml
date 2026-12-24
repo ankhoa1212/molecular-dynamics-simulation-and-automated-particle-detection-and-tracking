@@ -28,7 +28,7 @@ optics:
   # aberration from imaging water through an oil objective, plus camera blur. Without it
   # beads show sharp edge fringes real ones lack. 5 px fits real bright beads best
   # (fit-appearance: spot offset and centre contrast distributions plus the isolated mean
-  # profile; score 0.107 at condenser NA 0.32, next 6 px at NA 0.32, 0.115; 2026-12-22).
+  # profile; score 0.082 at condenser NA 0.32, next 6 px at NA 0.32, 0.089; 2026-12-23).
   aberration_blur_px: 5.0
 
 labels:
@@ -48,7 +48,7 @@ library:
   # at +3 to +4 um, not like its other dim beads at 0 to +0.3 um, which have a light ring.
   depth_um: [-2.5, 4.0]
   depth_step_um: 0.1
-  # Real bright beads fit best at condenser NA 0.32-0.4 (fit-appearance, 2026-12-22). The
+  # Real bright beads fit best at condenser NA 0.32-0.4 (fit-appearance, 2026-12-23). The
   # grid spans that fit with room on both sides; the lab's value is unknown (#63).
   condenser_na: [0.25, 0.32, 0.4, 0.48, 0.55, 0.7]
   # Off-axis illumination, NA units along +x (multiples of tilt_spacing_na). 0.2 NA moves
@@ -63,34 +63,34 @@ library:
 compose:
   # Frame composition (synthetic_data/compose.py). Real values from calibration/real-2um.yaml
   # (label-free measurements on 11 train/val videos, 110 frames).
-  # Best fits at 5 px blur (fit-appearance 0.107, 0.138; next 0.55 at 0.214, 0.48 at 0.224).
+  # Best fits at 5 px blur (fit-appearance 0.082, 0.130; next 0.48 at 0.183).
   condenser_na: [0.32, 0.4]
   # Appearance mix per frame. No dark-centred beads (decided 2026-12-23, #63): the model draws
   # them as solid dark discs 2.8 um wide, and nothing like that shows in the real videos. The
-  # 1.3% of real detections with a dark centre (calibration class_fractions) are mostly
-  # specks about 1 um wide. Faint beads (grey centre) keep the real 0.5%, though most real
+  # 1.8% of real detections with a dark centre (calibration class_fractions) are mostly
+  # specks about 1 um wide. Faint beads (grey centre) keep the real 0.3%, though most real
   # faint detections are noise. These are shares of drawn beads: neighbours' light makes most
   # beads drawn faint look bright and a few bright ones look faint or dark; `generate`
   # prints the shares measured in its frames.
-  class_mix: {bright: 0.995, faint: 0.005, dark: 0}
-  max_centre_contrast: 1.8          # real centre contrast p99 is 1.76; brighter is the caustic
+  class_mix: {bright: 0.997, faint: 0.003, dark: 0}
+  max_centre_contrast: 1.8          # real centre contrast p99 is 1.77; brighter is the caustic
   # Bright beads' depths and the per-frame illumination offset are not configured: they are
   # fitted (compose.py fit_bright_mix) so that, pooled over frames, the spot offset and
   # centre contrast distributions and the mean radial profile of the real bright beads in
   # measure.calibration_file come out. Depths whose light ring is stronger than the real
   # bright beads' 90th percentile (calibration light_ring) are never used; the rings of the
   # others are lowered to the typical real height (library.py with_lowered_light_rings).
-  # Real bead-free level p5-p95 is 1312-2311 ADU, but exposure tracks the beads: in 9 of 11
+  # Real bead-free level p5-p95 is 1318-2316 ADU, but exposure tracks the beads: in 9 of 11
   # videos the brightest beads (p95 centre contrast) peak at 0.9-1.14 of the 4095 ceiling;
   # higher backgrounds only come with dimmer-focused beads. Bright beads here are pooled over
-  # depths (p95 contrast 1.58), so the top is 1.14 x 4095 / 2.58 = 1810 ADU; above it frames
+  # depths (p95 contrast 1.60), so the top is 1.14 x 4095 / 2.60 = 1800 ADU; above it frames
   # would saturate far more than real ones (real median 0.4%, max 9% of pixels).
-  background_adu: [1250, 1810]
+  background_adu: [1250, 1800]
   illumination_gradient: 0.05       # up to +-5% across the frame (real local background varies)
   # Camera noise: variance = read^2 + gain x level, fitted across 110 real frames at
-  # 1300-2300 ADU (calibration noise_model): read 13.0 ADU, gain 0.289; sigma 26 ADU at 1730.
-  read_noise_adu: 13.0
-  gain_adu_per_count: 0.289
+  # 1300-2300 ADU (calibration noise_model): read 12.8 ADU, gain 0.292; sigma 26 ADU at 1740.
+  read_noise_adu: 12.8
+  gain_adu_per_count: 0.292
 
 sequence:
   # Tracked sequences (synthetic_data/sequence.py). Depth walks within this range: from a grey
@@ -116,8 +116,12 @@ appearance:
   centre_contrast_threshold: 0.02   # |mean (I - B) / B within R/3| below this: faint
   faint_visibility: 3.0             # peak |I - B| / noise below this: faint
   # Detections weaker than this are noise: pure-noise maxima reach 1.0-1.5, the faintest
-  # real beads (1st percentile) 4.2.
+  # real detections (1st percentile) 9.
   min_visibility: 2.0
+  # A bright-centred bead's contrast falls at least this far from its centre to near its
+  # edge, on every side; a dark-centred one's rises this far on average. Empty background
+  # beside beads falls off only toward them.
+  min_side_dip: 0.04
 
 measure:
   frames_per_video: 10              # evenly spaced pages per video, each with its successor
@@ -137,12 +141,12 @@ lammps:
   dt_equil: 1.0e-4
   equil_diffusion_sigma2: 20.0  # equilibrate until D t = 20 (RMS step about 9 diameters)
   dt: 1.25e-5                 # production step: RMS step per dt is 0.005 diameters
-  # Median per-frame displacement of free beads: measured 8.5 px on isolated beads (no
+  # Median per-frame displacement of free beads: measured 7.7 px on isolated beads (no
   # neighbour within 2 diameters) across 11 train/val videos (calibration file). Stokes-
   # Einstein for a 2 um bead in water at 25 C over 321 ms gives 10.4 px; wall drag lowers it.
-  frame_displacement_px: 8.5
-  # Real frames hold 683-2,836 detected beads (5th-95th percentile), area fraction about
-  # 0.15-0.5; the detector undercounts dense packing, so the densest are nearer 0.6. Above
+  frame_displacement_px: 7.7
+  # Real frames hold 366-2,836 detected beads (5th-95th percentile), area fraction about
+  # 0.1-0.5; the detector undercounts dense packing, so the densest are nearer 0.6. Above
   # about 0.7 these monodisperse beads crystallize, which real frames never show.
   area_fractions: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
 

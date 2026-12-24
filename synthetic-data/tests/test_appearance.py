@@ -68,6 +68,35 @@ def test_no_spurious_beads_at_the_frame_corner(rule):
     assert len(find_beads(image, rule)) == 2
 
 
+def _found_and_missed(image, centres, rule):
+    found = find_beads(image, rule)
+    near = cKDTree(np.array(centres)).query(found)[0] < 0.5 * rule.diameter_px
+    missed = cKDTree(found).query(np.array(centres))[0] >= 0.5 * rule.diameter_px
+    return found[~near], np.array(centres)[missed]
+
+
+@pytest.mark.parametrize("step, ring", [(110, -0.5), (160, -0.6)])
+def test_empty_background_beside_beads_is_not_a_bead(rule, step, ring):
+    # Dark rings pull the local background down, so bare background near beads sits a few
+    # percent above it, as bright as a dim bead's centre (step 110). Noise on it is not a
+    # dark-centred bead either (step 160).
+    centres = [(x, y) for x in range(100, 900, step) for y in range(100, 700, step)]
+    beads = [{"centre": c, "core": 0.8, "ring": ring} for c in centres]
+    empty, missed = _found_and_missed(frame((760, 960), beads, seed=4), centres, rule)
+    assert len(empty) == 0
+    assert len(missed) == 0
+
+
+def test_dim_beads_in_dense_packing_are_found(rule):
+    # A near-focus bead is a pale disc whose thin dark outline touches its neighbours'.
+    step = 1.05 * rule.diameter_px
+    centres = [(100 + step * i, 100 + step * j) for i in range(9) for j in range(8)]
+    beads = [{"centre": c, "core": 0.15, "ring": -0.08} for c in centres]
+    empty, missed = _found_and_missed(frame((560, 620), beads, seed=5), centres, rule)
+    assert len(empty) == 0
+    assert len(missed) == 0
+
+
 def test_background_ramp_does_not_change_classes(rule):
     beads, expected = _scene()
     ramp = 1500.0 + np.linspace(0, 100, SHAPE[1])[None, :] * np.ones((SHAPE[0], 1))

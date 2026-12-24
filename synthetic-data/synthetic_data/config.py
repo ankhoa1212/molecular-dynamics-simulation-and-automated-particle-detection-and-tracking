@@ -53,6 +53,7 @@ SCHEMA: dict[str, str] = {
     "appearance.centre_contrast_threshold": "number",
     "appearance.faint_visibility": "number",
     "appearance.min_visibility": "number",
+    "appearance.min_side_dip": "number",
     "measure.frames_per_video": "int",
     "measure.calibration_file": "str",
     "verified.dir": "str",

@@ -553,6 +553,7 @@ def run_measurements(cfg: dict, experiments: list[str] | None = None, log=print)
         "centre_contrast_threshold": rule.centre_contrast_threshold,
         "faint_visibility": rule.faint_visibility,
         "min_visibility": rule.min_visibility,
+        "min_side_dip": rule.min_side_dip,
     }
     return record
 
