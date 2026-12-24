@@ -1,0 +1,15 @@
+size_px: 11.37
+spacing_px: 39.1
+description: >
+  Sequences from synthetic-data/ (synthetic_data/sequence.py): Mie-imaged 2 um beads at
+  the real 0.045 um/px scale, positioned by synthetic-data's dedicated LAMMPS runs.
+  The frames copy the real 2 um videos' appearance, so size_px reuses real-2um.yaml's
+  measured core sigma (11.37 px; box_size derives to about 27 px). spacing_px is a
+  conservative, below-median nearest-neighbour distance: the 5th percentile of the
+  real videos' label-free nearest-neighbour distances, 0.88 bead diameters x 44.4 px
+  (synthetic-data/calibration/real-2um.yaml); the densest LAMMPS scenes sit at a
+  0.96-diameter 5th percentile. search_range derives to about 20 px, above the real
+  8.5 px median per-frame step. When scoring with verification/benchmark.py, match at
+  half a bead diameter (22.2 px), the rule the pilot and label-coverage checks use:
+  benchmark.match_distance 22.2 and tracking.matching_threshold_radii 5.55 (x the
+  config's psf_sigma 4.0); see synthetic-data/README.md.
