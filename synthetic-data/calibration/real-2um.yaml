@@ -1,0 +1,429 @@
+# Label-free measurements of the real 2 um videos (synthetic_data/measure.py).
+# Written by `synthetic_data.cli measure`; do not edit by hand.
+background_adu:
+  value:
+    p5: 1257.8
+    p25: 1479.0
+    p50: 1736.5
+    p75: 2019.75
+    p95: 2312.65
+  unit: ADU
+  method: median of pixels farther than 1.2 diameters from any bead, per frame; percentiles
+  sources: &id001
+  - 2um PS + Au Cit + NaCl 60% Light Intensity Trial 1_1_MMStack_Default.ome.tif pages [0, 33, 66, 99,
+    132, 165, 198, 231, 264, 298]
+  - NaCl + 2um PS + Au Cit 20% Light Intensity Trial 1 Redo_1_MMStack_Default.ome.tif pages [0, 33, 66,
+    99, 132, 165, 198, 231, 264, 298]
+  - NaCl + 2um PS + Au Cit 40% Light Intensity Trial 2 Redo_1_MMStack_Default.ome.tif pages [0, 33, 66,
+    99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 20% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 40% Light Intensity_1_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 40% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 60% Light Intensity_1_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 80% Light Intensity_5_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 100% Light Intensity_3_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 60% Light Intensity_2_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  - 5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 80% Light Intensity_6_MMStack_Default.ome.tif
+    pages [0, 33, 66, 99, 132, 165, 198, 231, 264, 298]
+  date: '2026-12-25'
+local_background_adu:
+  value:
+    p5: 1271.3609
+    p25: 1436.7156
+    p50: 1705.7162
+    p75: 2012.6288
+    p95: 2228.6558
+  unit: ADU
+  method: median of the 3-diameter Gaussian local background, per frame; percentiles
+  sources: *id001
+  date: '2026-12-25'
+noise_sigma_adu:
+  value:
+    p5: 22.4861
+    p25: 23.9687
+    p50: 25.822
+    p75: 27.8605
+    p95: 30.1462
+  unit: ADU
+  method: Immerkaer Laplacian estimator with median absolute deviation, per frame
+  sources: *id001
+  date: '2026-12-25'
+noise_model:
+  value:
+    read_noise_adu: 13.508
+    gain_adu_per_count: 0.28271
+    levels_adu:
+      p5: 1257.8
+      p25: 1479.0
+      p50: 1736.5
+      p75: 2019.75
+      p95: 2312.65
+  unit: variance = read_noise^2 + gain x level (ADU)
+  method: least-squares line through per-frame (background level, noise variance)
+  sources: *id001
+  date: '2026-12-25'
+noise_lag1_autocorrelation:
+  value:
+    p5: -0.0173
+    p25: 0.0353
+    p50: 0.1709
+    p75: 0.3528
+    p95: 0.5493
+  unit: ''
+  method: lag-1 autocorrelation of the difference of consecutive frames (3 px high-pass; white noise gives
+    about -0.02), in pixels bead-free in both
+  sources: *id001
+  date: '2026-12-25'
+saturated_fraction:
+  value:
+    p50: 0.0036
+    p95: 0.0739
+    p100: 0.0898
+  unit: ''
+  method: fraction of pixels at the 12-bit ceiling (>= 4095 ADU), per frame
+  sources: *id001
+  date: '2026-12-25'
+beads_per_frame:
+  value:
+    p5: 236.1
+    p25: 593.25
+    p50: 1553.5
+    p75: 2191.75
+    p95: 2834.55
+  unit: beads
+  method: bright-centred beads (appearance.locate_beads) per frame
+  sources: *id001
+  date: '2026-12-25'
+centre_contrast:
+  value:
+    p1: 0.1143
+    p5: 0.1784
+    p25: 0.4513
+    p50: 0.8462
+    p75: 1.1294
+    p95: 1.6044
+    p99: 1.7702
+  unit: ''
+  method: mean (I - B) / B within R/3 of each located bead
+  sources: *id001
+  date: '2026-12-25'
+visibility:
+  value:
+    p1: 10.7179
+    p5: 15.0099
+    p25: 34.6051
+    p50: 66.7686
+    p75: 81.1531
+    p95: 110.9781
+    p99: 119.859
+  unit: noise sigmas
+  method: peak |I - B| within R after a 1 px blur, over noise sigma
+  sources: *id001
+  date: '2026-12-25'
+nearest_neighbour_diameters:
+  value:
+    p1: 0.8337
+    p5: 0.9118
+    p25: 0.9996
+    p50: 1.0465
+    p75: 1.1376
+    p95: 1.5454
+  unit: bead diameters
+  method: nearest located bead, in units of the 44.4 px bead diameter
+  sources: *id001
+  date: '2026-12-25'
+isolated_radial_profile:
+  value:
+    n: 3495
+    mean:
+    - 1.003
+    - 0.9984
+    - 0.9891
+    - 0.9747
+    - 0.9539
+    - 0.9263
+    - 0.8912
+    - 0.8477
+    - 0.7943
+    - 0.7282
+    - 0.6476
+    - 0.5553
+    - 0.4552
+    - 0.3523
+    - 0.2496
+    - 0.1511
+    - 0.0593
+    - -0.0229
+    - -0.0942
+    - -0.1533
+    - -0.1999
+    - -0.2344
+    - -0.2572
+    - -0.2696
+    - -0.2728
+    - -0.2684
+    - -0.258
+    - -0.2428
+    - -0.2245
+    - -0.2042
+    - -0.1831
+    - -0.1619
+    - -0.1413
+    - -0.122
+    - -0.104
+    - -0.0876
+    - -0.0728
+    - -0.0594
+    - -0.0476
+    - -0.0371
+    - -0.0278
+    - -0.0196
+    - -0.0125
+    - -0.0063
+    - -0.001
+    - 0.0034
+    - 0.0073
+    - 0.0104
+    - 0.013
+    - 0.0152
+    - 0.0167
+    - 0.018
+    - 0.0189
+    - 0.0195
+    - 0.0198
+    - 0.0198
+    - 0.0197
+    - 0.0193
+    - 0.0188
+    - 0.0181
+    - 0.0172
+    - 0.0162
+    - 0.015
+    - 0.0138
+    - 0.0124
+    - 0.0111
+    - 0.0096
+    p10:
+    - 0.4022
+    - 0.3997
+    - 0.3924
+    - 0.3842
+    - 0.3709
+    - 0.3547
+    - 0.3351
+    - 0.3111
+    - 0.2853
+    - 0.2577
+    - 0.2287
+    - 0.1997
+    - 0.1667
+    - 0.1327
+    - 0.0819
+    - -0.016
+    - -0.1382
+    - -0.2418
+    - -0.3247
+    - -0.3825
+    - -0.4162
+    - -0.4295
+    - -0.435
+    - -0.4264
+    - -0.4052
+    - -0.3865
+    - -0.39
+    - -0.3928
+    - -0.3817
+    - -0.3641
+    - -0.337
+    - -0.3095
+    - -0.2745
+    - -0.2419
+    - -0.2113
+    - -0.1841
+    - -0.1607
+    - -0.1387
+    - -0.1203
+    - -0.1049
+    - -0.0899
+    - -0.0767
+    - -0.065
+    - -0.0548
+    - -0.0472
+    - -0.0398
+    - -0.0336
+    - -0.0275
+    - -0.023
+    - -0.0184
+    - -0.0158
+    - -0.0129
+    - -0.0111
+    - -0.0095
+    - -0.009
+    - -0.0077
+    - -0.0073
+    - -0.0068
+    - -0.0071
+    - -0.0075
+    - -0.008
+    - -0.0101
+    - -0.0115
+    - -0.0137
+    - -0.0157
+    - -0.0177
+    - -0.0205
+    p90:
+    - 1.5868
+    - 1.5734
+    - 1.543
+    - 1.4975
+    - 1.4432
+    - 1.4007
+    - 1.3611
+    - 1.288
+    - 1.1709
+    - 1.0924
+    - 0.9679
+    - 0.8835
+    - 0.809
+    - 0.7129
+    - 0.5751
+    - 0.4266
+    - 0.2948
+    - 0.1925
+    - 0.1053
+    - 0.0286
+    - -0.0199
+    - -0.0424
+    - -0.0606
+    - -0.0777
+    - -0.091
+    - -0.1015
+    - -0.1077
+    - -0.1129
+    - -0.1121
+    - -0.1069
+    - -0.0937
+    - -0.0771
+    - -0.0599
+    - -0.0419
+    - -0.0236
+    - -0.0092
+    - 0.0036
+    - 0.0133
+    - 0.0202
+    - 0.0264
+    - 0.0302
+    - 0.0338
+    - 0.0375
+    - 0.0407
+    - 0.0428
+    - 0.0434
+    - 0.0443
+    - 0.0445
+    - 0.0448
+    - 0.0452
+    - 0.0452
+    - 0.0452
+    - 0.0447
+    - 0.0445
+    - 0.0441
+    - 0.0434
+    - 0.0429
+    - 0.0421
+    - 0.0417
+    - 0.0407
+    - 0.0399
+    - 0.0391
+    - 0.0383
+    - 0.0373
+    - 0.0363
+    - 0.0353
+    - 0.0344
+  unit: contrast (I - B) / B per 1 px radius bin
+  method: azimuthal mean around beads with no neighbour within 2 diameters
+  sources: *id001
+  date: '2026-12-25'
+light_ring:
+  value:
+    n: 3495
+    p5: -0.0052
+    p25: 0.0167
+    p50: 0.0285
+    p75: 0.0396
+    p90: 0.0533
+    p95: 0.0662
+    p99: 0.1063
+    typical:
+      n:
+      - 231
+      - 315
+      - 612
+      - 1039
+      - 1298
+      centre_contrast:
+      - 0.1841
+      - 0.387
+      - 0.7031
+      - 0.9317
+      - 1.3031
+      height:
+      - 0.0154
+      - 0.0202
+      - 0.0219
+      - 0.0243
+      - 0.0245
+  unit: contrast (I - B) / B
+  method: 'peak of each isolated bead''s radial profile (3 px running mean) from the bead''s edge to 1.5
+    diameters; typical: the same for the median profile of beads of similar centre contrast'
+  sources: *id001
+  date: '2026-12-25'
+spot_offset:
+  value:
+    n: 2259
+    magnitude_px:
+      p10: 0.5977
+      p25: 0.9509
+      p50: 1.6272
+      p75: 2.9235
+      p90: 4.5302
+    direction_deg: 136.9
+    direction_consistency: 0.296
+  unit: px (x right, y down)
+  method: 'isolated beads: smoothed-maximum spot minus dark-ring centroid'
+  sources: *id001
+  date: '2026-12-25'
+frame_displacement_px:
+  value:
+    p5: 1.5574
+    p25: 4.3665
+    p50: 7.1669
+    p75: 10.485
+    p95: 16.3128
+  unit: px per frame
+  method: isolated beads matched as mutual nearest neighbours in the next frame (< 0.6 diameter)
+  sources: *id001
+  date: '2026-12-25'
+motion_blur:
+  value:
+    elongation:
+      p25: 1.0228
+      p50: 1.0397
+      p75: 1.0666
+      p95: 1.128
+    correlation_with_displacement: 0.195
+    n: 3351
+  unit: major/minor axis ratio
+  method: '|I - B| second moments of isolated beads vs their next-frame displacement'
+  sources: *id001
+  date: '2026-12-25'
+_rule:
+  bead_radius_px: 22.222
+  background_sigma_diameters: 3.0
+  locate_min_contrast: 0.1

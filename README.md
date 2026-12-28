@@ -29,9 +29,10 @@ molecular-dynamics-simulation/
 ├── yolov12/                 # YOLOv12 training, evaluation, and weights
 │   ├── runs/detect/yolo12m-particles/weights/best.pt
 │   └── processed_data/      # Train/validation image splits
-├── detectors-common/        # Shared detector-loading/tiling/config-merge package (rf-detr/, particle-tracking/)
+├── detectors-common/        # Shared detector-loading/tiling/config-merge package (rf-detr/, particle-tracking/, synthetic-data/)
 ├── trackers-common/         # Shared trackpy-linking/ByteTrack-tracking/tracking-tuning package (particle-tracking/, verification/, rf-detr/)
 ├── dataset-profiles/        # Per-dataset scale profiles (size_px/spacing_px) detection/tracking params derive from
+├── synthetic-data/          # Synthetic brightfield training-data generator (Mie bead library, COCO/YOLO export, pilot kit)
 ├── particle-tracking/       # Particle tracking pipeline
 │   ├── track.py             # Unified tracker (RF-DETR, YOLOv12, or LodeSTAR)
 │   ├── config.yaml          # Tracking configuration
@@ -450,7 +451,7 @@ Reports are written to `lint-reports/` (pylint text, JSON, and a summary). Fix a
 
 ### Testing
 
-CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, and `trackers-common/` test suites on every push and PR, and blocks on failure — same as Black. Run them yourself before opening a PR:
+CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, `trackers-common/`, and `synthetic-data/` test suites on every push and PR, and blocks on failure - same as Black. Run them yourself before opening a PR:
 
 ```bash
 cd <subproject> && uv run pytest tests/ -v

@@ -1,0 +1,68 @@
+# Bead positions for synthetic brightfield scenes (synthetic-data U12).
+#
+# 2D overdamped Brownian beads in a periodic box: no pull, no added force.
+# One length unit (sigma) is one bead diameter (2 um). Beads start on a hex lattice
+# at the crystal spacing, a random fraction is deleted to reach the target bead
+# count, and the rest diffuse and interact before frames are dumped.
+#
+# synthetic_data/lammps_runs.py computes every variable below from config and
+# passes it with -var; the defaults only make the file runnable by hand.
+
+units           lj
+dimension       2
+boundary        p p p
+atom_style      atomic
+
+variable        filename index scene
+variable        dump_file index ${filename}.lammpstrj   # run_scene writes a .partial name, renamed when complete
+variable        seed index 12345
+variable        lattice_spacing index 1.08     # crystal spacing in bead diameters (real: 47.96 px)
+variable        nx index 70                    # lattice cells along x
+variable        ny index 29                    # lattice cells along y (each cell holds 2 beads)
+variable        delete_fraction index 0.0      # fraction of lattice beads removed
+variable        epsilon index 2.0              # pair attraction depth, in units of kT
+variable        pair_sigma index 0.962         # LJ minimum at 2^(1/6) * 0.962 = 1.08 diameters
+variable        pair_cutoff index 2.5
+variable        temperature index 1.0          # kT
+variable        gamma index 1.0                # translational drag; D = kT / gamma
+variable        dt_equil index 1.0e-4
+variable        equil_steps index 100000
+variable        dt index 1.25e-5
+variable        dump_every index 1584          # steps per camera frame (321 ms)
+variable        frames index 100
+
+# --- Box and beads ---
+variable        rho equal 2.0/(sqrt(3.0)*${lattice_spacing}^2)
+lattice         hex ${rho}
+region          box block 0 ${nx} 0 ${ny} -0.5 0.5
+create_box      1 box
+create_atoms    1 box
+if "${delete_fraction} > 0" then &
+  "delete_atoms random fraction ${delete_fraction} yes all NULL ${seed}"
+mass            1 1.0
+
+# --- Interactions ---
+pair_style      lj/cut ${pair_cutoff}
+pair_coeff      1 1 ${epsilon} ${pair_sigma} ${pair_cutoff}
+pair_modify     shift yes
+neighbor        0.3 bin
+neigh_modify    every 1 delay 0 check yes
+
+# --- Overdamped Brownian dynamics ---
+fix             bd all brownian ${temperature} ${seed} gamma_t ${gamma}
+fix             2d all enforce2d
+
+thermo          10000
+thermo_style    custom step temp pe press atoms
+
+# --- Equilibrate (no output) ---
+timestep        ${dt_equil}
+run             ${equil_steps}
+
+# --- Production: one dump per camera frame ---
+reset_timestep  0
+timestep        ${dt}
+dump            frames all custom ${dump_every} ${dump_file} id type x y
+dump_modify     frames sort id
+variable        production_steps equal ${frames}*${dump_every}
+run             ${production_steps}

@@ -1,0 +1,14 @@
+# Overrides for particle-tracking/track.py when it runs the pilot's RF-DETR models on the
+# verified 100% Redo video (README, Pilot step 4): track.py --override <this file>.
+#
+# RF-DETR returns at most 300 beads per tile. track.py's 1,024 px default holds up to 547
+# verified beads, so scores there measure the limit, not the training data. 704 px tiles
+# stay under it, and pilot-score --tile-size 704 checks that.
+tiling:
+  enabled: true
+  tile_size: 704
+  overlap: 100
+tracking:
+  # Keep every detection: the default drops short tracks, and faint and dark beads that
+  # flicker in and out would then count as missed by the detector.
+  stub_filter: 1
