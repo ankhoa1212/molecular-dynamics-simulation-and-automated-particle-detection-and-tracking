@@ -7,18 +7,17 @@ import yaml
 from scipy import ndimage as ndi
 
 from synthetic_data.appearance import AppearanceRule, light_ring, local_background
-from synthetic_data.config import load_config
+from synthetic_data.config import ConfigError, load_config
 from synthetic_data.measure import (
-    CLASSES,
     FrameStats,
     aggregate,
     frame_statistics,
     lag1_autocorrelation,
+    load_calibration,
     match_displacements,
     measurement_videos,
     run_measurements,
     spot_offset,
-    update_calibration,
     write_calibration,
 )
 from synthetic_data.realdata import ExcludedVideoError, check_allowed, experiment_splits
@@ -115,18 +114,17 @@ def test_light_ring_is_the_peak_outside_the_bead_and_not_its_bright_core():
     assert light_ring(ringed, RADIUS) == pytest.approx(0.12, abs=0.015)
 
 
-def test_light_rings_are_aggregated_by_class(rule):
+def test_light_rings_are_aggregated_over_frames(rule):
     r = np.arange(3 * math.ceil(RADIUS), dtype=float)
     stats = [_stats(1000.0, 30.0), _stats(1000.0, 30.0)]
     heights = np.linspace(0.0, 0.1, 21)
     for k, height in enumerate(heights):
-        ring = height * np.exp(-(((r - 1.6 * RADIUS) / 8.0) ** 2))
-        stats[k % 2].profiles["bright"].append(ring)
+        stats[k % 2].profiles.append(height * np.exp(-(((r - 1.6 * RADIUS) / 8.0) ** 2)))
     entry = aggregate(stats, rule, ["toy"])["light_ring"]
-    assert entry["value"]["bright"]["n"] == 21
-    assert entry["value"]["bright"]["p50"] == pytest.approx(0.05, abs=0.003)
-    assert entry["value"]["bright"]["p95"] == pytest.approx(0.095, abs=0.003)
-    assert "dark" not in entry["value"] and entry["sources"] == ["toy"]
+    assert entry["value"]["n"] == 21
+    assert entry["value"]["p50"] == pytest.approx(0.05, abs=0.003)
+    assert entry["value"]["p95"] == pytest.approx(0.095, abs=0.003)
+    assert entry["sources"] == ["toy"]
 
 
 def test_typical_light_ring_averages_noise_out_and_follows_brightness(rule):
@@ -135,17 +133,13 @@ def test_typical_light_ring_averages_noise_out_and_follows_brightness(rule):
     r = np.arange(3 * math.ceil(RADIUS), dtype=float)
     rng = np.random.default_rng(0)
     stats = [_stats(1000.0, 30.0)]
-    for cls, centre, height in (
-        ("dark", -0.2, 0.005),
-        ("bright", 0.4, 0.01),
-        ("bright", 1.3, 0.03),
-    ):
+    for centre, height in ((0.2, 0.005), (0.4, 0.01), (1.3, 0.03)):
         clean = centre * np.exp(-((r / 8.0) ** 2))
         clean = clean + height * np.exp(-(((r - 1.8 * RADIUS) / 12.0) ** 2))
         for _ in range(200):
-            stats[0].profiles[cls].append(clean + rng.normal(0, 0.01, len(r)))
+            stats[0].profiles.append(clean + rng.normal(0, 0.01, len(r)))
     value = aggregate(stats, rule, ["toy"])["light_ring"]["value"]
-    assert value["bright"]["p50"] > 0.02  # noise included
+    assert value["p50"] > 0.015  # noise lifts it above the true median, 0.01
     typical = value["typical"]
     assert typical["n"] == [200, 200, 200]
     assert typical["centre_contrast"] == sorted(typical["centre_contrast"])
@@ -158,24 +152,11 @@ def test_calibration_file_records_provenance(tmp_path, rule):
     path = tmp_path / "cal.yaml"
     write_calibration(record, path)
     loaded = yaml.safe_load(path.read_text())
-    for key in ("noise_sigma_adu", "spot_offset", "class_fractions"):
+    for key in ("noise_sigma_adu", "spot_offset", "beads_per_frame"):
         entry = loaded[key]
         assert entry["sources"] == ["toy.tif pages [0]"]
         assert entry["method"] and entry["date"] and "value" in entry
     assert path.read_text().startswith("# Label-free measurements")
-    # A new measurement keeps the threshold record pilot-calibrate added.
-    loaded["visibility_threshold"] = {"value": 3.0, "identified": False}
-    path.write_text(yaml.safe_dump(loaded))
-    write_calibration(record, path)
-    assert yaml.safe_load(path.read_text())["visibility_threshold"]["value"] == 3.0
-    # pilot-calibrate's update keeps the measurements, also from an empty file.
-    update_calibration(path, "visibility_threshold", {"value": 4.0})
-    loaded = yaml.safe_load(path.read_text())
-    assert loaded["visibility_threshold"] == {"value": 4.0} and "noise_sigma_adu" in loaded
-    assert path.read_text().startswith("# Label-free measurements")
-    path.write_text("")
-    update_calibration(path, "visibility_threshold", {"value": 5.0})
-    assert yaml.safe_load(path.read_text()) == {"visibility_threshold": {"value": 5.0}}
 
 
 def _stats(level: float, noise: float, elongations=()) -> FrameStats:
@@ -186,11 +167,9 @@ def _stats(level: float, noise: float, elongations=()) -> FrameStats:
         saturated_fraction=0.0,
         lag1=0.0,
         n_beads=0,
-        class_counts={c: 0 for c in CLASSES},
         centre_contrast=np.zeros(0),
         visibility=np.zeros(0),
         nn_px=np.zeros(0),
-        profiles={c: [] for c in CLASSES},
         elongations=list(elongations),
     )
 
@@ -217,3 +196,27 @@ def test_motion_blur_reports_elongation_against_displacement(rule):
     assert blur["correlation_with_displacement"] == pytest.approx(1.0)
     assert blur["elongation"]["p50"] == pytest.approx(1.2)
     assert aggregate([_stats(1000.0, 30.0, pairs[:2])], rule, ["toy"])["motion_blur"]["value"] == {}
+
+
+def test_a_calibration_measured_with_other_appearance_settings_is_refused(cfg, tmp_path):
+    record = load_calibration(cfg)  # the shipped file matches the shipped settings
+    path = tmp_path / "calibration.yaml"
+    path.write_text(yaml.safe_dump(record))
+    cfg["measure"]["calibration_file"] = str(path)
+    assert load_calibration(cfg) == record
+    cfg["appearance"]["locate_min_contrast"] = 0.08
+    with pytest.raises(ConfigError, match=r"\(locate_min_contrast\).*measure"):
+        load_calibration(cfg)
+    del record["_rule"]
+    path.write_text(yaml.safe_dump(record))
+    with pytest.raises(ConfigError, match="other appearance settings"):
+        load_calibration(cfg)
+
+
+def test_a_verified_video_missing_from_the_evaluation_list_is_still_excluded(cfg):
+    named = [cfg["verified"]["full_frames"]["experiment"]]
+    named += [crop["experiment"] for crop in cfg["verified"]["crops"]]
+    cfg["verified"]["evaluation_experiments"] = ["some other video"]
+    for experiment in named:
+        with pytest.raises(ExcludedVideoError, match="verified-evaluation"):
+            check_allowed(cfg, experiment)

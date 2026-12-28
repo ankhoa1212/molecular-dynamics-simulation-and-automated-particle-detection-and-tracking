@@ -4,18 +4,23 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
-from synthetic_data.compose import Frame, FrameParams
+from synthetic_data.compose import Frame, FrameParams, typical_light_ring
 from synthetic_data.config import load_config
 from synthetic_data.export import (
     experiment_name,
     export_run,
     frame_paths,
+    load_library,
     measured_class_shares,
     run_dir,
+    run_fingerprint,
     write_annotations,
     write_frame,
 )
+from synthetic_data.library import LibrarySpec
+from synthetic_data.measure import load_calibration
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -150,8 +155,6 @@ def test_run_reports_the_class_shares_measured_in_its_frames(cfg, small_library)
 
 
 def test_run_fingerprint_follows_the_library_file_and_lammps_dumps(cfg, tmp_path):
-    from synthetic_data.export import run_fingerprint
-
     library = tmp_path / "lib.npz"
     library.write_text("v1")
     cfg["library"]["file"] = str(library)
@@ -181,3 +184,58 @@ def test_rf_detr_split_selects_synthetic_frames_by_prefix(cfg, small_library, tm
     with pytest.warns(UserWarning, match="did not match any experiment"):
         unlisted = dataset.split_by_experiment(out, ["other"], [], [], split_dir=tmp_path / "b")
     assert not list(unlisted.train_dir.glob("*.png"))
+
+
+def _calibration_copy(cfg, tmp_path):
+    """A calibration file of the test's own, so it can be changed."""
+    record = load_calibration(cfg)
+    path = tmp_path / "calibration.yaml"
+    path.write_text(yaml.safe_dump(record))
+    cfg["measure"]["calibration_file"] = str(path)
+    return record, path
+
+
+def test_run_fingerprint_follows_the_typical_light_ring(cfg, tmp_path):
+    record, path = _calibration_copy(cfg, tmp_path)
+    base = run_fingerprint(cfg)
+    heights = record["light_ring"]["value"]["typical"]["height"]
+    record["light_ring"]["value"]["typical"]["height"] = [2 * h for h in heights]
+    path.write_text(yaml.safe_dump(record))
+    assert run_fingerprint(cfg) != base
+
+
+def test_load_library_lowers_the_light_rings_to_the_real_beads(cfg, raw_library, tmp_path):
+    path = tmp_path / "lib.npz"
+    raw_library.save(path)
+    cfg["library"]["file"] = str(path)
+    blur = cfg["optics"]["aberration_blur_px"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(LibrarySpec, "from_config", lambda cfg: raw_library.spec)
+        loaded = load_library(cfg)
+    lowered = raw_library.prepared(blur, typical_light_ring(cfg))
+    np.testing.assert_array_equal(loaded.images, lowered.images)
+    assert not np.array_equal(loaded.images, raw_library.prepared(blur).images)
+
+
+def test_a_missing_input_stops_the_run_before_it_claims_the_directory(cfg, tmp_path):
+    cfg["library"]["file"] = str(tmp_path / "absent.npz")
+    with pytest.raises(FileNotFoundError):
+        export_run(cfg, "early", 1, log=lambda m: None)
+    assert not run_dir(cfg, "early").exists()
+
+
+def test_a_run_without_frames_accepts_new_inputs(cfg, small_library):
+    # run.json from an attempt that made nothing must not lock the run name.
+    out = run_dir(cfg, "empty")
+    out.mkdir(parents=True)
+    (out / "run.json").write_text(json.dumps({"fingerprint": "other inputs"}))
+    export_run(cfg, "empty", 1, library=small_library, log=lambda m: None)
+    assert frame_paths(out, "empty", 0)["metadata"].exists()
+
+
+def test_runs_with_different_names_hold_different_frames(cfg, small_library):
+    images = {}
+    for run in ("train", "check"):
+        export_run(cfg, run, 1, library=small_library, log=lambda m: None)
+        images[run] = frame_paths(run_dir(cfg, run), run, 0)["coco_image"].read_bytes()
+    assert images["train"] != images["check"]

@@ -22,7 +22,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from synthetic_data.config import ConfigError, get
+from synthetic_data.files import atomic_write_text
 
+SCENES_COMMAND = "`python -m synthetic_data.cli lammps-scenes`"
 SCENE_INPUT = Path(__file__).resolve().parent.parent / "lammps" / "scene.in"
 
 
@@ -168,9 +170,10 @@ def run_scene(cfg: dict, run: SceneRun, out_dir: Path, ranks: int = 1) -> Path:
     # that a later generate run would trust.
     partial = out_dir / f"{run.filename}.lammpstrj.partial"
     log = out_dir / f"{run.filename}.log"
-    # Clear the previous run's outputs: the scene glob and the parsed-trajectory cache must
-    # never see a stale or partial dump.
-    for stale in (dump, partial, dump.with_suffix(".npz"), log):
+    record = out_dir / f"{run.filename}.json"
+    # A previous complete dump stays until this run replaces it, so a failed rerun costs
+    # nothing. Its own .json still says which settings made it.
+    for stale in (partial, log):
         stale.unlink(missing_ok=True)
     cmd = [binary, "-in", str(SCENE_INPUT), "-log", log.name, "-screen", "none"]
     for key, value in run.lammps_vars().items():
@@ -178,7 +181,6 @@ def run_scene(cfg: dict, run: SceneRun, out_dir: Path, ranks: int = 1) -> Path:
     cmd += ["-var", "dump_file", partial.name]
     if ranks > 1:
         cmd = ["mpirun", "-np", str(ranks)] + cmd
-    (out_dir / f"{run.filename}.json").write_text(json.dumps(asdict(run), indent=2))
     try:
         result = subprocess.run(cmd, cwd=out_dir)
     except BaseException:
@@ -192,8 +194,31 @@ def run_scene(cfg: dict, run: SceneRun, out_dir: Path, ranks: int = 1) -> Path:
             f"LAMMPS run {run.filename} failed (exit {result.returncode}, {snapshots} of "
             f"{run.frames + 1} snapshots); last log lines:\n" + "\n".join(tail)
         )
+    # Record last: a dump without one is refused, so a kill in between can't pair the new
+    # dump with old settings or an old parsed-trajectory cache.
+    record.unlink(missing_ok=True)
+    dump.with_suffix(".npz").unlink(missing_ok=True)
     os.replace(partial, dump)
+    atomic_write_text(record, json.dumps(asdict(run), indent=2))
     return dump
+
+
+def check_scene(cfg: dict, dump: Path) -> SceneRun:
+    """The settings ``dump`` was simulated with, refused if the config now gives others."""
+    record = Path(dump).with_suffix(".json")
+    if not record.exists():
+        raise ConfigError(f"{dump} has no {record.name}; rerun {SCENES_COMMAND}")
+    made = json.loads(record.read_text())
+    run = plan_scene(cfg, made["area_fraction"], made["seed"], made["frames"], made["filename"])
+    planned = json.loads(json.dumps(asdict(run)))
+    changed = [k for k in planned if planned[k] != made.get(k)]
+    if changed:
+        raise ConfigError(
+            f"{Path(dump).name} was simulated with other settings than the config gives now: "
+            + ", ".join(f"{k} {made.get(k)} (now {planned[k]})" for k in changed)
+            + f"; rerun {SCENES_COMMAND}"
+        )
+    return run
 
 
 def dump_snapshots(dump: Path) -> int:

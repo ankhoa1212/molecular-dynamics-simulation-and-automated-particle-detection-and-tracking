@@ -14,15 +14,15 @@ from synthetic_data.pilot import (
     check_group_inputs,
     group_experiments,
     match,
-    missed_beads,
     score,
     score_against_verified,
-    threshold_from_visibilities,
     tile_load,
     write_group,
 )
 from synthetic_data.realdata import ExcludedVideoError, experiment_splits
 from synthetic_data import pilot as pilot_module, verified
+
+from beads import bright, frame
 
 
 def verdict(results, capped_share=0.0):
@@ -41,30 +41,6 @@ def cfg(tmp_path):
     cfg = load_config()
     cfg["pilot"]["output_dir"] = str(tmp_path / "pilot")
     return cfg
-
-
-def test_crop_boxes_map_to_full_frame_centres(cfg, tmp_path):
-    csv = tmp_path / "gt.csv"
-    pd.DataFrame(
-        {
-            "frame": [3],
-            "center_x": [10.0],
-            "center_y": [20.0],
-            "box_x": [0],
-            "box_y": [0],
-            "box_w": [40],
-            "box_h": [40],
-        }
-    ).to_csv(csv, index=False)
-    crop = verified.Crop(csv, "x", (1216, 339), (590, 398), 10)
-    centres = verified.crop_centres(crop)
-    assert centres.iloc[0].tolist() == [30, 1226.0, 359.0]  # slice 3 is video frame 30
-
-
-def test_shipped_crop_config_points_at_the_80_percent_video(cfg):
-    crops = verified.crops(cfg)
-    assert [c.origin_px for c in crops] == [(0, 1384), (1216, 339)]
-    assert all(c.experiment == "2um PS + Au Cit + NaCl 80%" for c in crops)
 
 
 def test_matching_is_one_to_one_within_radius():
@@ -102,70 +78,6 @@ def test_frames_without_predictions_count_their_beads_as_missed():
     s = score(pred, truth, 22.0)
     assert s["frames"] == 2 and s["frames_without_predictions"] == 1
     assert s["recall_overall"] == pytest.approx(1 / 3) and s["precision"] == 1.0
-
-
-def test_threshold_recovers_a_known_cut():
-    rng = np.random.default_rng(0)
-    pos = rng.uniform(5.0, 50.0, 500)
-    neg = rng.uniform(1.6, 4.9, 300)
-    fit = threshold_from_visibilities(pos, neg, floor=1.5)
-    assert fit["identified"] and neg.max() < fit["visibility_threshold"] <= pos.min() + 1e-3
-
-
-def test_calibrate_threshold_separates_labeled_beads_from_a_skipped_dimmer_one(
-    cfg, tmp_path, monkeypatch
-):
-    from synthetic_data import pilot
-
-    from beads import bright, frame
-
-    centres = [(100.0, 100.0), (300.0, 120.0), (200.0, 260.0)]
-    image = frame(
-        (360, 420),
-        [bright(centres[0]), bright(centres[1]), dict(bright(centres[2]), core=0.15, ring=-0.05)],
-        seed=3,
-    )
-    crop = verified.Crop(tmp_path / "c" / "gt.csv", "toy-80", (0, 0), (420, 360), 1)
-    monkeypatch.setattr(verified, "crops", lambda cfg: [crop])
-    monkeypatch.setattr(  # the reviewers labeled the two bright beads only
-        verified,
-        "crop_centres",
-        lambda c: pd.DataFrame({"frame": [0, 0], "x": [100.0, 300.0], "y": [100.0, 120.0]}),
-    )
-    scoring = verified.full_frame_experiment(cfg)
-    videos = {"toy-80": "toy-80 video.tif", "Au Cit 100%": f"{scoring} Redo_1.tif"}
-    monkeypatch.setattr(  # resolves names the way realdata.find_video does
-        pilot, "find_video", lambda cfg, e, allow_evaluation=False: Path(videos.get(e, f"{e}.tif"))
-    )
-    monkeypatch.setattr(pilot, "read_page", lambda path, page: image)
-    monkeypatch.setattr(pilot, "additions_precision", lambda cfg, log: {})
-    out = pilot.calibrate_threshold(cfg, log=lambda m: None)
-    assert out["reviewer_labeled"]["n"] == 2 and out["unlabeled_detections"]["n"] == 1
-    assert out["identified"]
-    rule = pilot.AppearanceRule.from_config(cfg)
-    vis = pilot.measure_beads(image, np.array(centres), rule).visibility
-    assert vis[2] < out["visibility_threshold"] <= min(vis[0], vis[1]) + 1e-3  # 3 decimals
-    # The scoring video must never set the threshold (R18), even under a short name that
-    # only resolves to it.
-    for name in (scoring, "Au Cit 100%"):
-        monkeypatch.setattr(
-            verified,
-            "crops",
-            lambda cfg, n=name: [verified.Crop(crop.csv, n, (0, 0), (420, 360), 1)],
-        )
-        with pytest.raises(ExcludedVideoError, match="scoring video"):
-            pilot.calibrate_threshold(cfg, log=lambda m: None)
-        with pytest.raises(ExcludedVideoError, match="scoring video"):  # additions_precision
-            pilot.crop_video(cfg, verified.crops(cfg)[0])
-
-
-def test_threshold_is_unidentified_when_nothing_was_skipped():
-    rng = np.random.default_rng(0)
-    pos = rng.uniform(22.0, 80.0, 500)
-    neg = rng.uniform(20.0, 80.0, 30)  # false detections, as visible as real beads
-    fit = threshold_from_visibilities(pos, neg, floor=1.5)
-    assert fit["identified"] is False and fit["visibility_threshold"] is None
-    assert fit["equally_good_range"][0] <= 1.5
 
 
 def test_groups_exclude_verified_and_test_videos(cfg):
@@ -262,27 +174,19 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
     )
     cfg["pilot"]["synthetic_frames"] = 1
     (run / "run.json").write_text(json.dumps({"fingerprint": run_fingerprint(cfg)}))
-    monkeypatch.setattr(
-        pilot,
-        "added_labels",
-        lambda cfg, coco, images, t, workers, log: {names["train"]: [(300.0, 300.0, 9.0)]},
-    )
-    monkeypatch.setattr(pilot, "write_overlays", lambda *a, **k: None)
 
-    counts = pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
+    counts = pilot.build_groups(cfg, "toy")
 
     assert counts == {
         "R": 2,
         "A": 2,
-        "L": 3,
-        "added": 1,
         "images": 2,
-        "S": 6,
+        "S": 5,
         "synthetic_images": 1,
         "S_training": counts["S_training"],
     }
     group = {}
-    for g in ("R", "A", "L", "S"):
+    for g in ("R", "A", "S"):
         group[g] = json.loads((pilot.pilot_dir(cfg) / g / "coco" / "annotations.json").read_text())
         files = [im["file_name"] for im in group[g]["images"]]
         assert names["test"] not in files and names["verified"] not in files
@@ -293,7 +197,9 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
     ]
     for key in ("images", "annotations"):  # A differs only in its training config
         assert group["A"][key] == group["R"][key]
-    for g in ("R", "A", "L", "S"):  # every group but R trains with augmentation
+    real = [a["bbox"] for a in group["S"]["annotations"] if a["image_id"] <= 2]
+    assert real == [a["bbox"] for a in group["A"]["annotations"]]  # S keeps A's real labels
+    for g in ("R", "A", "S"):  # every group but R trains with augmentation
         over = yaml.safe_load((pilot.pilot_dir(cfg) / g / "rf_detr_overrides.yaml").read_text())
         want = None if g == "R" else cfg["pilot"]["augmentation"]
         assert over.get("training", {}).get("aug_config") == want, g
@@ -306,7 +212,7 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
         "early_stopping_patience": round(base["early_stopping_patience"] / 2),
     }
     assert counts["S_training"] == matched
-    for g, want in (("R", base), ("L", base), ("S", matched)):
+    for g, want in (("R", base), ("A", base), ("S", matched)):
         seed_cfg = yaml.safe_load(
             (pilot.pilot_dir(cfg) / g / "rf_detr_config_seed1.yaml").read_text()
         )
@@ -314,72 +220,20 @@ def test_build_groups_keeps_excluded_videos_out_and_adds_one_thing_per_group(
             assert seed_cfg["training"][key] == want[key], (g, key)
 
     # Group S never takes frames labeled under other inputs, or fewer frames than configured;
-    # a refused build writes nothing, so L is never rebuilt beside a stale S.
-    l_labels = pilot.pilot_dir(cfg) / "L" / "coco" / "annotations.json"
-    built = l_labels.stat().st_mtime_ns
+    # a refused build writes nothing, so A is never rebuilt beside a stale S.
+    a_labels = pilot.pilot_dir(cfg) / "A" / "coco" / "annotations.json"
+    built = a_labels.stat().st_mtime_ns
     cfg["labels"]["visibility_threshold"] += 1.0
     with pytest.raises(ConfigError, match="not generated from the current config"):
-        pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
-    assert l_labels.stat().st_mtime_ns == built
+        pilot.build_groups(cfg, "toy")
+    assert a_labels.stat().st_mtime_ns == built
     with pytest.raises(ConfigError, match="group S exists"):
-        pilot.build_groups(cfg, 3.0, None, log=lambda m: None)
-    assert l_labels.stat().st_mtime_ns == built
+        pilot.build_groups(cfg, None)
+    assert a_labels.stat().st_mtime_ns == built
     cfg["labels"]["visibility_threshold"] -= 1.0
     cfg["pilot"]["synthetic_frames"] = 3
     with pytest.raises(ConfigError, match="holds 2 frames"):
-        pilot.build_groups(cfg, 3.0, "toy", log=lambda m: None)
-
-
-def test_missed_beads_adds_only_unlabeled_visible_beads(cfg, monkeypatch):
-    from beads import bright, faint, frame
-
-    image = frame(
-        (300, 400), [bright((80.0, 80.0)), bright((250.0, 150.0)), faint((330.0, 240.0))], seed=2
-    )
-    monkeypatch.setattr("synthetic_data.pilot.png_to_page", lambda cfg, name: (Path("x"), 0))
-    monkeypatch.setattr("synthetic_data.pilot.read_page", lambda path, page: image)
-    lodestar = np.array([[81.0, 79.0]])  # first bead already labeled
-    added = missed_beads(cfg, "v_frame_00000.png", lodestar, threshold=3.0)
-    assert len(added) == 1
-    x, y, vis = added[0]
-    assert abs(x - 250) < 11 and abs(y - 150) < 11 and vis >= 3.0
-
-
-class _InProcessPool:
-    """ProcessPoolExecutor stand-in that runs the initializer and map in this process."""
-
-    def __init__(self, workers, mp_context=None, initializer=None, initargs=()):
-        if initializer:
-            initializer(*initargs)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def map(self, fn, items):
-        return [fn(item) for item in items]
-
-
-def test_added_labels_reuse_the_cache_only_for_identical_inputs(cfg, monkeypatch):
-    from synthetic_data import pilot
-
-    calls = []
-    monkeypatch.setattr(pilot, "ProcessPoolExecutor", _InProcessPool)
-    monkeypatch.setattr(
-        pilot, "missed_beads", lambda cfg, name, lodestar, t: calls.append(name) or [(1, 2, 9)]
-    )
-    coco = {"annotations": [{"image_id": 1, "bbox": [0, 0, 40, 40]}]}
-    images = [{"id": 1, "file_name": "a_frame_00001.png"}]
-    first = pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
-    again = pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
-    assert len(calls) == 1  # identical inputs: served from the cache
-    for result in (first, again):
-        assert [list(b) for b in result["a_frame_00001.png"]] == [[1, 2, 9]]
-    cfg["pilot"]["match_distance_diameters"] *= 2  # a different match radius: recomputed
-    pilot.added_labels(cfg, coco, images, 3.0, workers=2, log=lambda m: None)
-    assert len(calls) == 2
+        pilot.build_groups(cfg, "toy")
 
 
 def test_verdict_needs_the_verified_set(cfg):
@@ -396,53 +250,25 @@ def _runs(values, rare=None):
     ]
 
 
-def test_verdict_outcomes_on_f1():
-    out = verdict(
-        {
-            "A": _runs([0.40, 0.41, 0.42]),
-            "L": _runs([0.50, 0.51, 0.52]),
-            "S": _runs([0.70, 0.71, 0.72]),
-        }
-    )
-    assert out["f1"]["outcome"].startswith("S > L, A") and out["rare_beads_scored"] == 5
-    assert verdict(
-        {
-            "A": _runs([0.40, 0.41, 0.42]),
-            "L": _runs([0.60, 0.62, 0.64]),
-            "S": _runs([0.61, 0.63, 0.65]),
-        }
-    )["f1"]["outcome"].startswith("S = L > A")
-    assert verdict(
-        {"A": _runs([0.5, 0.6, 0.7]), "L": _runs([0.5, 0.6, 0.7]), "S": _runs([0.55, 0.65, 0.75])}
-    )["f1"]["outcome"].startswith("S = L = A")
-    assert verdict(
-        {
-            "A": _runs([0.70, 0.71, 0.72]),
-            "L": _runs([0.70, 0.71, 0.72]),
-            "S": _runs([0.40, 0.41, 0.42]),
-        }
-    )["f1"]["outcome"].startswith("S < L")
-    assert verdict(
-        {
-            "A": _runs([0.80, 0.81, 0.82]),
-            "L": _runs([0.40, 0.41, 0.42]),
-            "S": _runs([0.60, 0.61, 0.62]),
-        }
-    )["f1"]["outcome"].startswith("S > L but A > S")
-    with pytest.raises(ValueError, match="missing"):
-        verdict({"A": _runs([0.1])})
+@pytest.mark.parametrize(
+    "a, s, outcome",
+    [
+        ([0.40, 0.41, 0.42], [0.70, 0.71, 0.72], "S > A"),
+        ([0.70, 0.71, 0.72], [0.40, 0.41, 0.42], "S < A"),
+        ([0.50, 0.60, 0.70], [0.55, 0.65, 0.75], "S = A"),
+        ([0.40, 0.41, 0.42], [0.30, 0.60, 0.90], "S = A"),  # S's own spread covers the gap
+    ],
+)
+def test_verdict_outcomes_on_f1(a, s, outcome):
+    out = verdict({"A": _runs(a), "S": _runs(s)})
+    assert out["f1"]["outcome"].startswith(outcome)
+    assert out["rare_beads_scored"] == 5
 
 
-def test_s_equals_l_over_a_needs_s_to_beat_a():
-    # S ties L and L beats A, but S's wide spread ties it with A too: not "S = L > A".
-    out = verdict(
-        {
-            "A": _runs([0.40, 0.41, 0.42]),
-            "L": _runs([0.60, 0.61, 0.62]),
-            "S": _runs([0.30, 0.60, 0.90]),
-        }
-    )
-    assert out["f1"]["outcome"].startswith("mixed")
+def test_verdict_needs_groups_a_and_s():
+    for results in ({"A": _runs([0.1])}, {"R": _runs([0.1]), "S": _runs([0.1])}):
+        with pytest.raises(ValueError, match="missing"):
+            verdict(results)
 
 
 def _beads(n, box, frame=0):
@@ -473,10 +299,28 @@ def test_tile_load_counts_each_frame_alone_and_refuses_impossible_tiles():
         tile_load(truth, (100, 100), 100, 100, 300)
 
 
+def test_tile_load_overlap_adds_tiles_and_finds_a_cluster_between_them():
+    # 400 beads around x = 100 split evenly between two 100 px tiles, but fill the one an
+    # overlap of 50 px adds between them.
+    truth = _beads(400, (51, 0, 149, 100))
+    apart = tile_load(truth, (200, 100), 100, 0, 300)
+    assert apart["fullest_tile_beads"] < 300 and apart["capped_share"] == 0.0
+    overlapping = tile_load(truth, (200, 100), 100, 50, 300)
+    assert overlapping["fullest_tile_beads"] == 400 and overlapping["capped_share"] == 1.0
+
+
+def test_verified_tile_load_cuts_the_configured_frame_width_by_height(cfg, monkeypatch):
+    cfg["frame"]["width_px"], cfg["frame"]["height_px"] = 200, 100
+    truth = _beads(400, (110, 0, 190, 100))
+    monkeypatch.setattr(pilot_module, "verified_truth", lambda cfg, log: truth)
+    load = pilot_module.verified_tile_load(cfg, 100, 0, 300)
+    assert load["capped_share"] == 1.0  # swapped sides would never look past x = 100
+    assert load["overfull_tile_share"] == 0.5
+
+
 def test_verdict_is_withheld_when_tiles_overflow_the_detector():
     runs = {
         "A": _runs([0.60, 0.61, 0.62], rare=[0.10, 0.11, 0.12]),
-        "L": _runs([0.60, 0.61, 0.62], rare=[0.10, 0.11, 0.12]),
         "S": _runs([0.60, 0.61, 0.62], rare=[0.50, 0.51, 0.52]),
     }
     assert verdict(runs)["gate"]["go"] is True
@@ -490,15 +334,14 @@ def test_verdict_is_withheld_when_tiles_overflow_the_detector():
 
 def test_gate_needs_rare_recall_over_a_without_losing_f1():
     def gate(f1_a, f1_s, rare_a, rare_s):
-        l_runs = _runs([0.5, 0.51, 0.52], rare=[0.1, 0.11, 0.12])
-        return verdict({"A": _runs(f1_a, rare=rare_a), "L": l_runs, "S": _runs(f1_s, rare=rare_s)})
+        return verdict({"A": _runs(f1_a, rare=rare_a), "S": _runs(f1_s, rare=rare_s)})
 
     same = [0.60, 0.61, 0.62]
     low, high = [0.10, 0.11, 0.12], [0.50, 0.51, 0.52]
     # S wins on faint + dark recall and keeps F1: go, whatever F1 alone would say.
     out = gate(same, same, low, high)
     assert out["gate"]["go"] is True and out["outcome"].startswith("go")
-    assert out["f1"]["outcome"].startswith("S > L, S = A")
+    assert out["f1"]["outcome"].startswith("S = A")
     # S wins on F1 alone: no-go, since R22 gates on faint + dark recall.
     out = gate(low, high, same, same)
     assert out["gate"]["go"] is False and out["outcome"].startswith("no-go: S doesn't beat A")
@@ -513,25 +356,6 @@ def test_gate_needs_rare_recall_over_a_without_losing_f1():
     assert out["outcome"].startswith("no-go: S beats A on faint + dark recall but loses F1")
 
 
-def test_clean_orderings_never_read_as_mixed():
-    # A beats both, S ties L: augmentation helps, synthetic frames add nothing.
-    assert verdict(
-        {
-            "A": _runs([0.80, 0.81, 0.82]),
-            "L": _runs([0.60, 0.61, 0.62]),
-            "S": _runs([0.60, 0.61, 0.62]),
-        }
-    )["f1"]["outcome"].startswith("A > S = L")
-    # S beats L and ties A: synthetic frames help over label fixes, as much as augmentation.
-    assert verdict(
-        {
-            "A": _runs([0.70, 0.71, 0.72]),
-            "L": _runs([0.50, 0.51, 0.52]),
-            "S": _runs([0.70, 0.71, 0.72]),
-        }
-    )["f1"]["outcome"].startswith("S > L, S = A")
-
-
 def test_prediction_files_take_only_group_seed_csvs(tmp_path):
     from synthetic_data.pilot import prediction_files
 
@@ -541,7 +365,7 @@ def test_prediction_files_take_only_group_seed_csvs(tmp_path):
         ("R", 1, "R_seed1.csv"),
         ("S", 12, "S_seed12.csv"),
     ]
-    for stray in ("S_seed1_old.csv", "X_seed1.csv", "tracks.csv"):
+    for stray in ("S_seed1_old.csv", "L_seed1.csv", "X_seed1.csv", "tracks.csv"):
         (tmp_path / stray).write_text("frame,x,y\n")
         with pytest.raises(ConfigError, match=re.escape(stray)):
             prediction_files(tmp_path)
@@ -558,103 +382,55 @@ def test_prediction_files_take_only_group_seed_csvs(tmp_path):
         prediction_files(tmp_path)
 
 
-def test_a_group_without_seed_spread_leaves_the_verdict_undetermined():
-    # A has seeds, but L and S one each: S = L would be a tie nobody measured.
-    out = verdict({"A": _runs([0.80, 0.81, 0.82]), "L": _runs([0.40]), "S": _runs([0.90])})
-    assert out["outcome"].startswith("undetermined")
-
-
-def test_one_seed_per_group_leaves_the_verdict_undetermined():
-    # No seed spread, so no gap can be judged, however large it looks.
-    out = verdict({"A": _runs([0.1]), "L": _runs([0.2]), "S": _runs([0.9])})
-    assert out["outcome"].startswith("undetermined")
+@pytest.mark.parametrize("a", [[0.1], [0.10, 0.11, 0.12]])
+def test_a_group_with_one_seed_leaves_the_verdict_undetermined(a):
+    # No seed spread for S, so no gap can be judged, however large it looks.
+    out = verdict({"A": _runs(a), "S": _runs([0.9])})
+    assert out["gate"]["go"] is None
+    for outcome in (out["outcome"], out["f1"]["outcome"], out["rare_recall"]["outcome"]):
+        assert outcome.startswith("undetermined")
 
 
 def test_verdict_reports_rare_recall_separately():
     out = verdict(
         {
             "A": _runs([0.60, 0.61, 0.62], rare=[0.1, 0.12, 0.11]),
-            "L": _runs([0.60, 0.61, 0.62], rare=[0.1, 0.11, 0.12]),
             "S": _runs([0.60, 0.61, 0.62], rare=[0.5, 0.52, 0.51]),
         }
     )
-    assert out["f1"]["outcome"].startswith("S = L = A")
-    assert out["rare_recall"]["outcome"].startswith("S > L, A")
+    assert out["f1"]["outcome"].startswith("S = A")
+    assert out["rare_recall"]["outcome"].startswith("S > A")
 
 
-def test_additions_precision_counts_added_boxes_against_verified_beads(cfg, tmp_path, monkeypatch):
-    from types import SimpleNamespace
+def test_write_group_refuses_an_evaluation_frame_before_writing(cfg, tmp_path):
+    src = tmp_path / "a.png"
+    src.write_bytes(b"png")
+    name = f"{cfg['verified']['evaluation_experiments'][0]} video_frame_00000.png"
+    with pytest.raises(ExcludedVideoError, match="can't enter a pilot training group"):
+        write_group(cfg, "S", [(src, name, [])], {"train": [name], "val": []})
+    assert not (tmp_path / "pilot" / "S").exists()
 
-    from synthetic_data import pilot
 
-    cfg["labels"]["visibility_threshold"] = 5.0
-    # LodeSTAR labeled one bead in frame 0 and nothing in frame 5; frame 10 has no labels file.
-    coco = {
-        "images": [
-            {"id": 1, "file_name": "toy-80 video_frame_00000.png"},
-            {"id": 2, "file_name": "toy-80 video_frame_00005.png"},
-            {"id": 3, "file_name": "other video_frame_00000.png"},
-        ],
-        "annotations": [{"id": 1, "image_id": 1, "bbox": [80.0, 80.0, 40, 40]}],
+def test_verified_truth_classes_each_bead_on_its_own_frame_and_caches_by_rule(cfg, monkeypatch):
+    # Frame 0 has the bright bead on the left, frame 2 on the right, in shuffled row order.
+    left, right = (80.0, 100.0), (220.0, 100.0)
+    dim = {"core": -0.3, "ring": -0.3}
+    pages = {
+        0: frame((200, 300), [bright(left), {"centre": right, **dim}]),
+        2: frame((200, 300), [{"centre": left, **dim}, bright(right)]),
     }
-    real = tmp_path / "coco" / "annotations.json"
-    real.parent.mkdir()
-    real.write_text(json.dumps(coco))
-    cfg["paths"]["coco_annotations"] = str(real)
-    crop = verified.Crop(tmp_path / "gt.csv", "toy-80", (0, 0), (420, 360), 1)
-    monkeypatch.setattr(verified, "crops", lambda cfg: [crop])
-    monkeypatch.setattr(  # reviewer-verified beads; frame 10 has no LodeSTAR image
-        verified,
-        "crop_centres",
-        lambda c: pd.DataFrame(
-            {
-                "frame": [0, 0, 5, 10],
-                "x": [100.0, 300.0, 200.0, 50.0],
-                "y": [100.0, 120.0, 200.0, 50.0],
-            }
-        ),
+    truth = pd.DataFrame(
+        [(2, *left), (0, *right), (2, *right), (0, *left)], columns=["frame", "x", "y"]
     )
-    monkeypatch.setattr(pilot, "crop_video", lambda cfg, c: Path("toy.tif"))
-    monkeypatch.setattr(pilot, "read_page", lambda path, page: np.full((1, 1), page))
-    # Label-free detections per frame: (x, y, visibility, class).
-    found = {
-        0: [
-            (100.0, 100.0, 10.0, "bright"),  # LodeSTAR already has it: not added
-            (300.0, 120.0, 10.0, "faint"),  # added, a verified bead
-            (50.0, 250.0, 10.0, "dark"),  # added, no verified bead: a false addition
-            (380.0, 300.0, 1.0, "bright"),  # below the labeling threshold: not added
-            (200.0, 330.0, 10.0, "bright"),  # no closed dark ring: not added
-        ],
-        5: [(200.0, 200.0, 10.0, "bright")],  # no LodeSTAR boxes in this frame: added, real
-    }
-    monkeypatch.setattr(
-        pilot,
-        "find_beads",
-        lambda frame, rule: np.array([b[:2] for b in found[int(frame[0, 0])]]),
-    )
-
-    def measure(frame, centres, rule):
-        rows = {b[:2]: b for b in found[int(frame[0, 0])]}
-        hits = [rows[tuple(c)] for c in centres]
-        return SimpleNamespace(
-            visibility=np.array([b[2] for b in hits]), classes=np.array([b[3] for b in hits])
-        )
-
-    monkeypatch.setattr(pilot, "measure_beads", measure)
-    monkeypatch.setattr(
-        pilot,
-        "dark_all_around",
-        lambda frame, xy, rule: np.array([tuple(c) != (200.0, 330.0) for c in xy]),
-    )
-
-    out = pilot.additions_precision(cfg, log=lambda m: None)
-
-    assert out["added"] == 3 and out["real"] == 2
-    assert out["precision"] == pytest.approx(2 / 3, abs=1e-4)
-    assert out["by_class"] == {
-        "bright": {"added": 1, "real": 1},
-        "faint": {"added": 1, "real": 1},
-        "dark": {"added": 1, "real": 0},
-    }
-    assert out["verified_beads"] == 3  # frame 10 is skipped: LodeSTAR never labeled it
-    assert out["verified_beads_lodestar_missed"] == 2  # (300, 120) in frame 0, all of frame 5
+    reads = []
+    monkeypatch.setattr(pilot_module, "find_video", lambda *a, **k: Path("absent.tif"))
+    monkeypatch.setattr(pilot_module, "file_identity", str)
+    monkeypatch.setattr(verified, "full_frame_centres", lambda cfg: truth)
+    monkeypatch.setattr(pilot_module, "read_page", lambda path, i: reads.append(i) or pages[i])
+    first = pilot_module.verified_truth(cfg, log=lambda m: None)
+    assert list(first["cls"]) == ["dark", "dark", "bright", "bright"]
+    assert list(pilot_module.verified_truth(cfg, log=lambda m: None)["cls"]) == list(first["cls"])
+    assert reads == [0, 2]  # the second call read the cache
+    cfg["appearance"]["centre_contrast_threshold"] = 0.03
+    pilot_module.verified_truth(cfg, log=lambda m: None)
+    assert reads == [0, 2, 0, 2]  # a changed rule classes the beads again

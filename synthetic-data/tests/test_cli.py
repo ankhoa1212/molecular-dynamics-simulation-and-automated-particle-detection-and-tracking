@@ -18,8 +18,6 @@ from synthetic_data.realdata import ExcludedVideoError
         ["sequence", "--run", "r", "--frames", "3"],
         ["fit-appearance", "--blurs", "4", "5"],
         ["realism-report"],
-        ["label-coverage"],
-        ["pilot-calibrate"],
         ["pilot-build"],
         ["pilot-score", "--predictions", "preds", "--tile-size", "704"],
         ["measure"],
@@ -98,8 +96,9 @@ def test_pilot_score_without_all_groups_prints_json_and_no_verdict(tmp_path, mon
     report = json.loads(out.out)  # stdout is pure JSON
     assert "verdict" not in report and report["runs"]["A"][0]["f1"] == 0.5
     assert report["tiles"] == {"tiles": [704, 100, 300]}
+    assert report["predictions"] == str(preds)
     assert "no verdict" in out.err
-    assert json.loads((tmp_path / "pilot" / "verdict.json").read_text()) == report
+    assert json.loads((preds / "verdict.json").read_text()) == report
 
 
 def test_pilot_score_refuses_a_backup_file_instead_of_counting_it_as_a_seed(tmp_path, capsys):
@@ -124,7 +123,7 @@ def _config_at(tmp_path):
     return path
 
 
-def test_json_commands_keep_progress_off_stdout(tmp_path, monkeypatch, capsys):
+def test_pilot_score_keeps_progress_off_stdout(tmp_path, monkeypatch, capsys):
     # Progress from the library calls (e.g. verified_truth classifying frames on a cold
     # cache) must go to stderr, or the JSON on stdout doesn't parse.
     from synthetic_data import pilot
@@ -142,16 +141,56 @@ def test_json_commands_keep_progress_off_stdout(tmp_path, monkeypatch, capsys):
     (preds / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
     monkeypatch.setattr(pilot, "score_against_verified", chatty({"f1": 0.5}))
     monkeypatch.setattr(pilot, "verified_tile_load", chatty({"capped_share": 0.0}))
-    monkeypatch.setattr(
-        pilot, "calibrate_threshold", chatty({"identified": False, "equally_good_range": [1, 2]})
-    )
-    monkeypatch.setattr(pilot, "build_groups", chatty({"R": 1}))
-    for argv in (
-        ["pilot-score", "--predictions", str(preds), "--tile-size", "704"],
-        ["pilot-calibrate"],
-        ["pilot-build"],
-    ):
-        assert main(["--config", str(config), *argv]) == 0, argv
-        out = capsys.readouterr()
-        json.loads(out.out)  # stdout is JSON only
-        assert "progress line" in out.err, argv
+    argv = ["pilot-score", "--predictions", str(preds), "--tile-size", "704"]
+    assert main(["--config", str(config), *argv]) == 0
+    out = capsys.readouterr()
+    json.loads(out.out)  # stdout is JSON only
+    assert "progress line" in out.err
+
+
+def test_pilot_build_prints_its_counts_and_skips_s_on_request(tmp_path, monkeypatch, capsys):
+    from synthetic_data import pilot
+
+    runs = []
+    monkeypatch.setattr(pilot, "build_groups", lambda cfg, run: runs.append(run) or {"R": 1})
+    config = str(_config_at(tmp_path))
+    for argv in (["pilot-build"], ["pilot-build", "--no-synthetic"]):
+        assert main(["--config", config, *argv]) == 0
+        assert json.loads(capsys.readouterr().out) == {"R": 1}
+    assert runs == ["pilot", None]
+
+
+def test_pilot_score_with_all_groups_saves_the_verdict(tmp_path, monkeypatch, capsys):
+    from synthetic_data import pilot
+
+    preds = tmp_path / "preds"
+    preds.mkdir()
+    for group in ("A", "S"):
+        (preds / f"{group}_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
+    seen = {}
+
+    def verdict(results, tiles):
+        seen.update(groups=sorted(results), tiles=tiles)
+        return {"outcome": "decided"}
+
+    monkeypatch.setattr(pilot, "score_against_verified", lambda *a, **k: {"f1": 0.5})
+    monkeypatch.setattr(pilot, "verified_tile_load", lambda *a, **k: {"capped_share": 0.0})
+    monkeypatch.setattr(pilot, "verdict", verdict)
+    argv = ["pilot-score", "--predictions", str(preds), "--tile-size", "704"]
+    assert main(["--config", str(_config_at(tmp_path)), *argv]) == 0
+    assert seen == {"groups": ["A", "S"], "tiles": {"capped_share": 0.0}}
+    assert json.loads(capsys.readouterr().out)["verdict"] == {"outcome": "decided"}
+    assert json.loads((preds / "verdict.json").read_text())["verdict"] == {"outcome": "decided"}
+
+
+def test_pilot_score_checks_the_tile_options_before_scoring(tmp_path, monkeypatch, capsys):
+    from synthetic_data import pilot
+
+    (tmp_path / "A_seed1.csv").write_text("frame,x,y\n0,1.0,2.0\n")
+    truth = pilot.pd.DataFrame({"frame": [0], "x": [1.0], "y": [2.0]})
+    scored = []
+    monkeypatch.setattr(pilot, "verified_truth", lambda cfg, log: truth)
+    monkeypatch.setattr(pilot, "score_against_verified", lambda *a, **k: scored.append(1))
+    argv = ["pilot-score", "--predictions", str(tmp_path), "--tile-size", "704"]
+    assert main([*argv, "--tile-overlap", "704"]) == 2
+    assert "overlap" in capsys.readouterr().err and not scored

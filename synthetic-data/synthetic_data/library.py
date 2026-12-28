@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import zipfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from scipy import ndimage as ndi
 
 from synthetic_data.appearance import light_ring, radial_profile
 from synthetic_data.config import ConfigError, get
+from synthetic_data.files import atomic_savez
 from synthetic_data.mie import scalar_amplitude
 
 LIBRARY_VERSION = 1
@@ -240,29 +242,40 @@ class Library:
         self.light_ring = light_ring
 
     def save(self, path: Path) -> None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        extra = {} if self.spot_shift_px is None else {"spot_shift_px": self.spot_shift_px}
-        np.savez_compressed(
-            path, images=self.images, metadata=json.dumps(self.spec.metadata()), **extra
-        )
+        """Store the spec and images only; ``prepared`` derives the sweeps after loading."""
+        metadata = np.array(json.dumps(self.spec.metadata()))
+        atomic_savez(path, compressed=True, images=self.images, metadata=metadata)
 
-    @classmethod
-    def load(cls, path: Path, expected: LibrarySpec | None = None) -> "Library":
-        with np.load(path) as data:
-            meta = json.loads(str(data["metadata"]))
-            meta = {k: tuple(v) if isinstance(v, list) else v for k, v in meta.items()}
-            spec = LibrarySpec(**meta)
-            images = data["images"]
-            shift = data["spot_shift_px"] if "spot_shift_px" in data else None
+    @staticmethod
+    def read_spec(path: Path, expected: LibrarySpec | None = None) -> LibrarySpec:
+        """The spec of the library file at ``path``, refused if it isn't ``expected``. Reads
+        no images, so callers can check a library before starting long work."""
+        try:
+            with np.load(path) as data:
+                meta = json.loads(str(data["metadata"]))
+        except (zipfile.BadZipFile, EOFError, ValueError, KeyError) as error:
+            raise ConfigError(
+                f"{path} is not a readable bead library ({error}); rerun "
+                "`python -m synthetic_data.cli build-library`"
+            ) from error
+        spec = LibrarySpec(**{k: tuple(v) if isinstance(v, list) else v for k, v in meta.items()})
         if expected is not None and spec != expected:
             diffs = [
                 f"{k}: library {getattr(spec, k)!r} vs config {getattr(expected, k)!r}"
                 for k in asdict(spec)
                 if getattr(spec, k) != getattr(expected, k)
             ]
-            raise ConfigError("library does not match config: " + "; ".join(diffs))
-        return cls(spec, images, shift)
+            raise ConfigError(
+                "library does not match config; rerun `python -m synthetic_data.cli "
+                "build-library`: " + "; ".join(diffs)
+            )
+        return spec
+
+    @classmethod
+    def load(cls, path: Path, expected: LibrarySpec | None = None) -> "Library":
+        spec = cls.read_spec(path, expected)
+        with np.load(path) as data:
+            return cls(spec, data["images"])
 
     def prepared(
         self, blur_px: float, typical_ring: tuple[np.ndarray, np.ndarray] | None = None
@@ -378,8 +391,8 @@ def with_lowered_light_rings(
     the real beads' typical ring ``height`` at the entry's centre contrast (interpolated).
 
     The model rings every bead at every depth and condenser NA: 0.03-0.06 around
-    bright-centred beads and 0.14-0.29 around dark-centred ones, against 0.02 and 0.01 in
-    the real videos. No choice of depth avoids that, so this is an empirical correction, not
+    bright-centred beads and 0.14-0.29 around dark-centred ones, against about 0.02 around
+    real bright-centred ones. No choice of depth avoids that, so this is an empirical correction, not
     optics. Light above background is compressed smoothly (h tanh(c / h)), fading in over
     ``RING_FADE_RADII`` so a bright spot that reaches the edge keeps its shape. The bead
     itself and everything darker than the background, dark ring included, are untouched.
@@ -427,7 +440,3 @@ def radial_profile_of(image: np.ndarray, rmax: int | None = None) -> np.ndarray:
     profile real beads are measured with, centred on a library image."""
     c = image.shape[0] // 2
     return radial_profile(image, (c, c), rmax or c)
-
-
-def smooth(image: np.ndarray, sigma: float) -> np.ndarray:
-    return ndi.gaussian_filter(image, sigma)

@@ -138,30 +138,6 @@ def test_old_renderer_gets_a_dump_path_that_works_from_its_own_directory(tmp_pat
     assert len(frames.png) == 1
 
 
-def test_realism_frames_use_the_real_class_mix_without_touching_the_training_config(tmp_path):
-    from synthetic_data.realism import at_real_class_mix
-
-    cfg = load_config()
-    calibration = tmp_path / "real.yaml"
-    calibration.write_text(
-        yaml.safe_dump(
-            {"class_fractions": {"value": {"bright": 0.98, "faint": 0.005, "dark": 0.015}}}
-        )
-    )
-    cfg["measure"]["calibration_file"] = str(calibration)
-    training_mix = dict(cfg["compose"]["class_mix"])
-    out = at_real_class_mix(cfg)
-    # Real dark detections are specks, not beads, so their share goes to no bead class.
-    mix = out["compose"]["class_mix"]
-    assert mix["dark"] == 0
-    assert mix["bright"] == pytest.approx(0.98 / 0.985)
-    assert mix["faint"] == pytest.approx(0.005 / 0.985)
-    assert cfg["compose"]["class_mix"] == training_mix
-    calibration.write_text(yaml.safe_dump({}))
-    with pytest.raises(ConfigError, match="class fractions"):
-        at_real_class_mix(cfg)
-
-
 def test_beats_requires_the_gap_to_exceed_seed_spread():
     a = {"mean": 0.80, "spread": 0.02}
     assert beats(a, {"mean": 0.75, "spread": 0.03}, higher_is_better=True) is True

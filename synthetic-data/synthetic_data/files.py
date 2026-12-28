@@ -40,14 +40,14 @@ def atomic_write_text(path: Path, text: str) -> None:
         raise
 
 
-def atomic_savez(path: Path, **arrays: np.ndarray) -> None:
+def atomic_savez(path: Path, compressed: bool = False, **arrays: np.ndarray) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".npz")
     try:
         os.chmod(tmp, _new_file_mode())
         with os.fdopen(fd, "wb") as fh:
-            np.savez(fh, **arrays)
+            (np.savez_compressed if compressed else np.savez)(fh, **arrays)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -67,3 +67,8 @@ def fingerprint(value: Any) -> str:
     """Stable hash of a JSON-serializable value (dict keys sorted)."""
     text = json.dumps(value, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def run_entropy(run: str) -> int:
+    """A run name as seed entropy, so runs with different names hold different frames."""
+    return int(fingerprint(run), 16)

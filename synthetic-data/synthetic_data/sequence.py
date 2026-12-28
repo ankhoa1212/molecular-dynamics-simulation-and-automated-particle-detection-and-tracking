@@ -44,8 +44,9 @@ from synthetic_data.compose import (
 )
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.export import labeled_mask
-from synthetic_data.files import atomic_write_text
-from synthetic_data.geometry import Trajectory, lammps_dumps, lammps_window, load_trajectory
+from synthetic_data.files import atomic_write_text, run_entropy
+from synthetic_data.geometry import Trajectory, current_scenes, lammps_window, load_trajectory
+from synthetic_data.lammps_runs import check_scene
 from synthetic_data.library import Library
 
 # Written after the frames, params.json last: its presence marks a complete sequence.
@@ -67,7 +68,10 @@ def isolated_displacement_px(cfg: dict, traj: Trajectory, stride: int, frames: i
         steps.append(np.hypot(step[:, 0], step[:, 1]))
     if not steps:
         raise ConfigError("trajectory too short to measure displacement")
-    return float(np.median(np.concatenate(steps)) * px_per_sigma)
+    steps = np.concatenate(steps)
+    if not len(steps):
+        raise ConfigError("trajectory has no isolated beads to measure displacement on")
+    return float(np.median(steps) * px_per_sigma)
 
 
 def choose_stride(cfg: dict, traj: Trajectory, target_px: float) -> int:
@@ -163,11 +167,18 @@ def write_sequence(
     dump: Path | None = None,
     log=print,
 ) -> Path:
-    rng = np.random.default_rng(np.random.SeedSequence([get(cfg, "seed"), 1_000_003, n_frames]))
-    dumps = [dump] if dump else lammps_dumps(cfg)
-    if not dumps:
-        raise ConfigError("no LAMMPS dumps; run `python -m synthetic_data.cli lammps-scenes` first")
-    dump = Path(dumps[rng.integers(len(dumps))])
+    rng = np.random.default_rng(
+        np.random.SeedSequence([get(cfg, "seed"), 1_000_003, n_frames, run_entropy(run)])
+    )
+    if dump is None:
+        # The densest scenes hold no isolated bead, so their motion can't be matched to the
+        # real isolated beads'.
+        densest = get(cfg, "sequence.max_area_fraction")
+        dumps = [d for d in current_scenes(cfg) if check_scene(cfg, d).area_fraction <= densest]
+        if not dumps:
+            raise ConfigError(f"no LAMMPS scene at or below sequence.max_area_fraction {densest}")
+        dump = dumps[rng.integers(len(dumps))]
+    dump = Path(dump)
     traj = load_trajectory(str(dump), str(resolve_path(cfg, "paths.lammps_parser_dir")))
     stride = choose_stride(cfg, traj, get(cfg, "lammps.frame_displacement_px"))
     start = int(rng.integers(0, max(1, len(traj.positions) - stride * (n_frames - 1))))

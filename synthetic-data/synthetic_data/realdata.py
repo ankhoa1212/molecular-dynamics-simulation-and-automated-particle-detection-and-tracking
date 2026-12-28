@@ -8,7 +8,6 @@ Experiments are matched by substring, the way ``rf-detr/dataset.py``'s
 
 from __future__ import annotations
 
-import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,8 +16,6 @@ import tifffile
 import yaml
 
 from synthetic_data.config import ConfigError, get, resolve_path
-
-PNG_NAME = re.compile(r"^(?P<stem>.+)_frame_(?P<page>\d+)\.png$")
 
 
 class ExcludedVideoError(ValueError):
@@ -37,7 +34,11 @@ def experiment_splits(cfg: dict) -> dict[str, list[str]]:
 
 
 def evaluation_experiments(cfg: dict) -> list[str]:
-    return list(get(cfg, "verified.evaluation_experiments"))
+    """The human-verified videos: the listed ones plus every one the verified labels name, so
+    an entry missing from the list can't let a scoring video into training."""
+    named = [get(cfg, "verified.full_frames.experiment")]
+    named += [crop["experiment"] for crop in get(cfg, "verified.crops")]
+    return list(dict.fromkeys(get(cfg, "verified.evaluation_experiments") + named))
 
 
 def excluded_experiments(cfg: dict) -> list[str]:
@@ -110,18 +111,6 @@ def find_video(cfg: dict, experiment: str, allow_evaluation: bool = False) -> Pa
         )
     check_allowed(cfg, hits[0].name, allow_evaluation)
     return hits[0]
-
-
-def png_to_page(cfg: dict, file_name: str) -> tuple[Path, int]:
-    """Map a training PNG name to its raw TIFF and page index."""
-    match = PNG_NAME.match(Path(file_name).name)
-    if not match:
-        raise ValueError(f"'{file_name}' is not a <video>_frame_<page>.png name")
-    stem, page = match["stem"], int(match["page"])
-    hits = [p for p in raw_videos(cfg) if p.name == f"{stem}.tif"]
-    if len(hits) != 1:
-        raise ConfigError(f"expected one raw video named '{stem}.tif', found {len(hits)}")
-    return hits[0], page
 
 
 def read_page(path: Path, page: int) -> np.ndarray:

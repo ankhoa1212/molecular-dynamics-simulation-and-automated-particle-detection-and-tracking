@@ -12,7 +12,7 @@ dependencies = [
     # <3 matches verification/, particle-tracking/ and rf-detr/ (see verification/pyproject.toml)
     "pandas>=2.0,<3",
     "miepython>=2.5",
-    "trackers-common",
+    "trackpy>=0.6.0",
     "detectors-common",
 ]
 
@@ -24,7 +24,6 @@ build-backend = "hatchling.build"
 packages = ["synthetic_data"]
 
 [tool.uv.sources]
-trackers-common = { path = "../trackers-common", editable = true }
 detectors-common = { path = "../detectors-common", editable = true }
 
 [tool.pytest.ini_options]

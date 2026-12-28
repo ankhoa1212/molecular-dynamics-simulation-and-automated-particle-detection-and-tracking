@@ -76,33 +76,12 @@ def _progress(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def _cmd_pilot_calibrate(args: argparse.Namespace) -> int:
-    from synthetic_data.measure import update_calibration
-    from synthetic_data.pilot import calibrate_threshold
-
-    cfg = load_config(args.config)
-    result = calibrate_threshold(cfg, log=_progress)
-    path = resolve_path(cfg, "measure.calibration_file")
-    update_calibration(path, "visibility_threshold", result)
-    print(json.dumps(result, indent=2))  # stdout holds only JSON; notes go to stderr
-    if result["identified"]:
-        print(f"recorded in {path}; set labels.visibility_threshold to use it", file=sys.stderr)
-    else:
-        print(
-            f"recorded in {path}; the crops don't constrain the threshold (every value in "
-            f"{result['equally_good_range']} fits); keep the configured stand-in",
-            file=sys.stderr,
-        )
-    return 0
-
-
 def _cmd_pilot_build(args: argparse.Namespace) -> int:
     from synthetic_data.pilot import build_groups
 
     cfg = load_config(args.config)
-    threshold = cfg["labels"]["visibility_threshold"]
     run = None if args.no_synthetic else cfg["pilot"]["synthetic_run"]
-    counts = build_groups(cfg, threshold, run, workers=args.workers, log=_progress)
+    counts = build_groups(cfg, run)
     print(json.dumps(counts, indent=2))
     return 0
 
@@ -112,7 +91,6 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
 
     from synthetic_data.pilot import (
         EVALUATION_SET,
-        pilot_dir,
         prediction_files,
         score_against_verified,
         verdict,
@@ -120,34 +98,24 @@ def _cmd_pilot_score(args: argparse.Namespace) -> int:
     )
 
     cfg = load_config(args.config)
-    results: dict[str, list[dict]] = {}
-    for group, seed, csv in prediction_files(Path(args.predictions)):
-        scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET, log=_progress)
-        results.setdefault(group, []).append({"file": csv.name, "seed": seed, **scored})
-    tiles = verified_tile_load(
+    predictions = Path(args.predictions)
+    files = prediction_files(predictions)
+    tiles = verified_tile_load(  # first: a bad tile option should fail before the scoring
         cfg, args.tile_size, args.tile_overlap, args.max_detections, log=_progress
     )
-    report = {"tiles": tiles, "runs": results}
-    if all(g in results for g in ("A", "L", "S")):
+    results: dict[str, list[dict]] = {}
+    for group, seed, csv in files:
+        scored = score_against_verified(cfg, pd.read_csv(csv), EVALUATION_SET, log=_progress)
+        results.setdefault(group, []).append({"file": csv.name, "seed": seed, **scored})
+    report = {"predictions": str(predictions.resolve()), "tiles": tiles, "runs": results}
+    if all(g in results for g in ("A", "S")):
         report["verdict"] = verdict(results, tiles)
     else:
-        print(f"no verdict: it needs groups A, L and S, got {sorted(results)}", file=sys.stderr)
-    out = pilot_dir(cfg) / "verdict.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
+        print(f"no verdict: it needs groups A and S, got {sorted(results)}", file=sys.stderr)
+    out = predictions / "verdict.json"  # beside its inputs, so pilots keep their own
     atomic_write_text(out, json.dumps(report, indent=2, default=float))
     print(json.dumps(report, indent=2, default=float))  # stdout holds only JSON
     print(f"wrote {out}", file=sys.stderr)
-    return 0
-
-
-def _cmd_label_coverage(args: argparse.Namespace) -> int:
-    from synthetic_data.label_coverage import markdown_table, run_coverage
-
-    cfg = load_config(args.config)
-    out = resolve_path(cfg, "output_dir") / "label_coverage"
-    summary = run_coverage(cfg, args.frames_per_video, out)
-    print(markdown_table(summary))
-    print(f"labels with no bead under them: {summary.attrs['unmatched_labels']}; wrote {out}")
     return 0
 
 
@@ -229,11 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--workers", type=int, default=1)
     generate.set_defaults(func=_cmd_generate)
 
-    sub.add_parser(
-        "pilot-calibrate", help="set the visibility threshold from the verified 80%% crops"
-    ).set_defaults(func=_cmd_pilot_calibrate)
-    pbuild = sub.add_parser("pilot-build", help="write pilot groups R, A, L, S")
-    pbuild.add_argument("--workers", type=int, default=1)
+    pbuild = sub.add_parser("pilot-build", help="write pilot groups R, A, S")
     pbuild.add_argument(
         "--no-synthetic",
         action="store_true",
@@ -257,10 +221,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-detections", type=int, default=300, help="most beads per tile (RF-DETR: 300)"
     )
     pscore.set_defaults(func=_cmd_pilot_score)
-
-    coverage = sub.add_parser("label-coverage", help="LodeSTAR label coverage per class")
-    coverage.add_argument("--frames-per-video", type=int, default=6)
-    coverage.set_defaults(func=_cmd_label_coverage)
 
     seq = sub.add_parser("sequence", help="render a tracked sequence with ground truth")
     seq.add_argument("--run", required=True)

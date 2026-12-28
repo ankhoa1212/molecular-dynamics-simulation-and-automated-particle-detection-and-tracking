@@ -25,6 +25,7 @@ import numpy as np
 
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_savez
+from synthetic_data.lammps_runs import SCENES_COMMAND, check_scene
 
 RSA_JAMMING = 0.547
 
@@ -143,13 +144,27 @@ def lammps_dumps(cfg: dict) -> list[Path]:
     return sorted(base.glob(pattern))
 
 
-def random_lammps_scene(cfg: dict, rng: np.random.Generator, margin_px: float) -> Scene:
+def current_scenes(cfg: dict) -> list[Path]:
+    """Every LAMMPS dump, refused unless they are the scenes the config describes: each made
+    with its settings (``check_scene``), and one or more per ``lammps.area_fractions``."""
     dumps = lammps_dumps(cfg)
     if not dumps:
         raise ConfigError(
             f"no LAMMPS dumps match geometry.lammps_glob under {resolve_path(cfg, 'output_dir')}; "
-            "run `python -m synthetic_data.cli lammps-scenes` first"
+            f"run {SCENES_COMMAND} first"
         )
+    found = {check_scene(cfg, d).area_fraction for d in dumps}
+    wanted = set(get(cfg, "lammps.area_fractions"))
+    if found != wanted:
+        raise ConfigError(
+            f"LAMMPS scenes cover area fractions {sorted(found)}, but lammps.area_fractions is "
+            f"{sorted(wanted)}; rerun {SCENES_COMMAND} or remove the extra scenes"
+        )
+    return dumps
+
+
+def random_lammps_scene(cfg: dict, rng: np.random.Generator, margin_px: float) -> Scene:
+    dumps = current_scenes(cfg)
     dump = dumps[rng.integers(len(dumps))]
     traj = load_trajectory(str(dump), str(resolve_path(cfg, "paths.lammps_parser_dir")))
     frame = int(rng.integers(len(traj.positions)))

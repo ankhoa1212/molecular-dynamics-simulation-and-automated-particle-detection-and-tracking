@@ -12,8 +12,8 @@ from synthetic_data.appearance import (
     DARK,
     FAINT,
     AppearanceRule,
-    find_beads,
     light_ring,
+    locate_beads,
     radial_profile,
 )
 from synthetic_data.compose import (
@@ -153,9 +153,9 @@ def test_label_sits_on_the_visible_bead_under_off_axis_light(cfg, raw_library, d
         _params(offset_na=0.2, direction=direction, noise=False),
         depths=np.full(3, 1.5),
     )
-    found = find_beads(frame.adu.astype(np.float32), AppearanceRule.from_config(cfg), noise=5.0)
+    found = locate_beads(frame.adu, AppearanceRule.from_config(cfg))
     nearest = np.linalg.norm(found[None] - xy[:, None], axis=2).min(axis=1)
-    assert np.all(nearest < 1.5)  # the finder's centroid leans toward the bright spot
+    assert np.all(nearest < 1.5)  # trackpy's centroid leans toward the bright spot
     np.testing.assert_allclose(np.column_stack([frame.beads["x"], frame.beads["y"]]), xy)
 
 
@@ -432,9 +432,8 @@ def test_calibration_without_a_light_ring_asks_for_a_new_measurement(cfg, tmp_pa
     path = tmp_path / "old.yaml"
     path.write_text(yaml.safe_dump(record))
     cfg["measure"]["calibration_file"] = str(path)
-    for read in (real_bright_targets, typical_light_ring):
-        with pytest.raises(ConfigError, match="light_ring.*measure"):
-            read(cfg)
+    with pytest.raises(ConfigError, match="light_ring.*measure"):
+        typical_light_ring(cfg)
 
 
 def test_depths_are_refused_for_the_ring_the_optics_gave_not_the_lowered_one(raw_library):
@@ -474,3 +473,23 @@ def test_drawn_offsets_follow_the_fitted_weights_and_the_fit_is_cached(cfg, smal
     drawn = [draw_frame_params(cfg, small_library, rng, classes).offset_na for _ in range(2000)]
     freq = [np.mean(np.isclose(drawn, o)) for o in small_library.spec.offsets_na]
     np.testing.assert_allclose(freq, mix.offset_weights, atol=0.04)
+
+
+def test_bright_mix_applies_the_configured_light_ring_limit(cfg, small_library):
+    # 0.5 um is bright-centred with a ring of 0.055: over a limit of 0.045, inside one of 0.5.
+    cfg["compose"]["max_centre_contrast"] = 10.0
+    classes = optical_classes(small_library, AppearanceRule.from_config(cfg), 10.0)
+    half = small_library.spec.depths_um.index(0.5)
+    usable = {}
+    for limit in (0.045, 0.5):
+        cfg["compose"]["max_light_ring"] = limit
+        usable[limit] = bright_mix(cfg, small_library, classes, 0).usable[half]
+    assert usable == {0.045: False, 0.5: True}
+
+
+def test_grey_centred_beads_get_almost_no_light_ring(cfg):
+    # They are too dim to be measured; the dimmest measured group's height is too much for them.
+    contrast, height = typical_light_ring(cfg)
+    assert np.interp(0.0, contrast, height) == 0.0
+    assert np.interp(0.02, contrast, height) < 0.25 * height[1]
+    assert (np.diff(contrast) > 0).all()

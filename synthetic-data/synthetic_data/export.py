@@ -14,8 +14,9 @@ Labeling policy (R19): a bead is labeled when its centre is inside the frame and
 visibility is at or above ``labels.visibility_threshold``. Boxes are ``labels.box_px``
 squares on the true centre, unclipped at the frame edge, as in the real labels.
 
-Every frame has its own seed (``SeedSequence([seed, frame])``), so a rerun regenerates
-identical frames and skips any whose image, label and metadata files already exist.
+Every frame has its own seed (from the config seed, the run name and the frame index), so
+runs with different names hold different frames. A rerun regenerates identical frames, and skips
+any whose image, label and metadata files already exist.
 """
 
 from __future__ import annotations
@@ -37,8 +38,8 @@ from synthetic_data.compose import (
     typical_light_ring,
 )
 from synthetic_data.config import ConfigError, get, resolve_path
-from synthetic_data.files import atomic_write_text, file_identity, fingerprint
-from synthetic_data.geometry import lammps_dumps, random_scene
+from synthetic_data.files import atomic_write_text, file_identity, fingerprint, run_entropy
+from synthetic_data.geometry import current_scenes, lammps_dumps, random_scene
 from synthetic_data.labels import coco_box, coco_document, yolo_label_text
 from synthetic_data.library import Library, LibrarySpec
 
@@ -51,8 +52,13 @@ def experiment_name(run: str) -> str:
     return f"synthetic-{run}"
 
 
-def frame_rng(cfg: dict, frame_index: int) -> np.random.Generator:
-    return np.random.default_rng(np.random.SeedSequence([get(cfg, "seed"), frame_index]))
+def frame_rng(cfg: dict, run: str, frame_index: int) -> np.random.Generator:
+    entropy = [get(cfg, "seed"), run_entropy(run), frame_index]
+    return np.random.default_rng(np.random.SeedSequence(entropy))
+
+
+def uses_lammps(cfg: dict) -> bool:
+    return get(cfg, "geometry.source") in ("lammps", "both")
 
 
 def labeled_mask(cfg: dict, beads: dict) -> np.ndarray:
@@ -100,13 +106,12 @@ def run_fingerprint(cfg: dict) -> str:
         }
     except ConfigError:
         bright = None
-    uses_lammps = get(cfg, "geometry.source") in ("lammps", "both")
     return fingerprint(
         {
             "config": {k: cfg[k] for k in FRAME_SECTIONS},
             "library": file_identity(resolve_path(cfg, "library.file")),
             "bright_targets": bright,
-            "dumps": [file_identity(d) for d in lammps_dumps(cfg)] if uses_lammps else [],
+            "dumps": [file_identity(d) for d in lammps_dumps(cfg)] if uses_lammps(cfg) else [],
         }
     )
 
@@ -116,7 +121,8 @@ def check_run(cfg: dict, out: Path, run: str, n_frames: int) -> None:
     ``n_frames``: either would mix stale frames or labels into the training set."""
     record = out / "run.json"
     current = run_fingerprint(cfg)
-    if record.exists():
+    has_frames = any((out / "metadata").glob("frame_*.json"))
+    if record.exists() and has_frames:
         previous = json.loads(record.read_text())["fingerprint"]
         if previous != current:
             raise ConfigError(
@@ -196,6 +202,16 @@ def _init_worker(cfg: dict) -> None:
     _WORKER["library"] = load_library(cfg)
 
 
+def check_inputs(cfg: dict) -> None:
+    """Raise for a missing or outdated library, calibration file or LAMMPS scene. Quick, so
+    a run can stop before it writes anything or starts workers."""
+    Library.read_spec(resolve_path(cfg, "library.file"), expected=LibrarySpec.from_config(cfg))
+    real_bright_targets(cfg)
+    typical_light_ring(cfg)
+    if uses_lammps(cfg):
+        current_scenes(cfg)
+
+
 def load_library(cfg: dict) -> Library:
     """The configured library, prepared for composition (``Library.prepared``)."""
     library = Library.load(resolve_path(cfg, "library.file"), expected=LibrarySpec.from_config(cfg))
@@ -203,7 +219,7 @@ def load_library(cfg: dict) -> Library:
 
 
 def generate_one(cfg: dict, library: Library, out: Path, run: str, i: int) -> None:
-    rng = frame_rng(cfg, i)
+    rng = frame_rng(cfg, run, i)
     margin = library.spec.crop_px / 2
     scene = random_scene(cfg, rng, margin)
     write_frame(cfg, render_frame(cfg, library, scene, rng), out, run, i)
@@ -257,6 +273,8 @@ def export_run(
     Rerunning resumes a crashed or shorter run; ``check_run`` refuses runs from other inputs.
     """
     out = run_dir(cfg, run)
+    if library is None:
+        check_inputs(cfg)
     check_run(cfg, out, run, n_frames)
     todo = [i for i in range(n_frames) if not frame_done(out, run, i)]
     log(f"{run}: {n_frames - len(todo)} frames already done, {len(todo)} to render")

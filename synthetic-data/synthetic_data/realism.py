@@ -1,8 +1,7 @@
 """Realism report: the generator against real frames and the old renderer (U10).
 
 Every comparison uses the label-free measurements of ``measure.py`` applied the same way
-to real, generated and old-renderer frames. Synthetic frames are rendered at the real
-appearance-class mix (``at_real_class_mix``), whatever mix training uses:
+to real, generated and old-renderer frames:
 
 - the difference between power spectra at bead scale (``spectrum_difference``, lower is
   better), each frame against the real training frame nearest in bead count. The bar is how
@@ -10,7 +9,7 @@ appearance-class mix (``at_real_class_mix``), whatever mix training uses:
   as a control that must miss the bar;
 - RMS between the isolated bright bead's mean radial profile and the real one;
 - the median and interquartile range of bright beads' centre contrast (appearance spread);
-- the bright-spot offset distribution, nearest-neighbour spacing and appearance-class mix.
+- the bright-spot offset distribution and nearest-neighbour spacing.
 
 Numbers are reported as mean and spread over seeds; "beats" requires the gap to exceed the
 spread (R4). The old renderer (``verification/render.py``, ``brightfield_fast``) runs in
@@ -19,7 +18,6 @@ spread (R4). The old renderer (``verification/render.py``, ``brightfield_fast``)
 
 from __future__ import annotations
 
-import copy
 import json
 import subprocess
 from dataclasses import dataclass
@@ -30,7 +28,7 @@ import numpy as np
 import yaml
 from scipy import ndimage as ndi
 
-from synthetic_data.appearance import BRIGHT, FAINT, AppearanceRule, find_beads
+from synthetic_data.appearance import AppearanceRule, locate_beads
 from synthetic_data.compose import (
     BrightTargets,
     real_bright_targets,
@@ -40,13 +38,7 @@ from synthetic_data.compose import (
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.geometry import random_scene
 from synthetic_data.library import Library
-from synthetic_data.measure import (
-    CLASSES,
-    aggregate,
-    frame_statistics,
-    load_calibration,
-    measurement_videos,
-)
+from synthetic_data.measure import aggregate, frame_statistics, measurement_videos
 from synthetic_data.realdata import find_video, page_count, read_page
 
 # Periods the spectrum comparison covers. A bead is 44 px wide and its ring and spot are
@@ -99,7 +91,7 @@ class FrameSet:
     name: str
     adu: list[np.ndarray]  # camera-unit frames, for the label-free statistics
     png: list[np.ndarray]  # 8-bit frames, as the detectors see them
-    counts: list[int]  # label-free bead count per frame
+    counts: list[int]  # located beads per frame
     videos: list[str] | None = None  # source video per frame (real frames)
 
 
@@ -112,7 +104,7 @@ def real_frames(cfg: dict, per_video: int) -> FrameSet:
             frame = read_page(path, int(page))
             adu.append(frame)
             png.append(stretch_to_uint8(frame))
-            counts.append(len(find_beads(frame, rule)))
+            counts.append(len(locate_beads(frame, rule)))
             videos.append(path.name)
     return FrameSet("real", adu, png, counts, videos)
 
@@ -126,7 +118,7 @@ def generated_frames(cfg: dict, library: Library, seed: int, n: int) -> FrameSet
         frame = render_frame(cfg, library, scene, rng)
         adu.append(frame.adu.astype(np.float32))
         png.append(frame.png)
-        counts.append(len(find_beads(frame.adu.astype(np.float32), rule)))
+        counts.append(len(locate_beads(frame.adu, rule)))
     return FrameSet(f"generator seed {seed}", adu, png, counts)
 
 
@@ -190,7 +182,7 @@ def old_renderer_frames(cfg: dict, dump: Path, n: int, out_dir: Path, seed: int)
     png = [cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) for p in pngs]
     # Its PNGs are already 8-bit; contrast statistics work on them directly.
     adu = [p.astype(np.float32) for p in png]
-    return FrameSet("old renderer", adu, png, [len(find_beads(a, rule)) for a in adu])
+    return FrameSet("old renderer", adu, png, [len(locate_beads(a, rule)) for a in adu])
 
 
 # --- Metrics ---------------------------------------------------------------------------
@@ -239,23 +231,18 @@ def summarize_set(cfg: dict, frames: FrameSet, real_profile: np.ndarray | None) 
     stats = [frame_statistics(a, rule, saturation) for a in frames.adu]
     record = aggregate(stats, rule, [frames.name])
     out = {
-        "class_fractions": record["class_fractions"]["value"],
         "nn_median_diameters": record["nearest_neighbour_diameters"]["value"].get("p50"),
-        "spot_offset_median_px": record["spot_offset"]["value"]
-        .get("bright", {})
-        .get("magnitude_px", {})
-        .get("p50"),
+        "spot_offset_median_px": record["spot_offset"]["value"].get("magnitude_px", {}).get("p50"),
         "beads_per_frame": float(np.mean([s.n_beads for s in stats])),
     }
     # Spread of bright-bead appearance: real bright beads span a range of centre contrasts
     # (depth and illumination), and matching only the mean profile can hide a wrong spread.
     contrast = np.concatenate([s.centre_contrast for s in stats])
-    bright = contrast[contrast >= rule.centre_contrast_threshold]
-    if len(bright):
-        q25, q50, q75 = np.percentile(bright, [25, 50, 75])
+    if len(contrast):
+        q25, q50, q75 = np.percentile(contrast, [25, 50, 75])
         out["bright_centre_contrast_median"] = float(q50)
         out["bright_centre_contrast_iqr"] = float(q75 - q25)
-    profile = record["isolated_radial_profile"]["value"].get("bright")
+    profile = record["isolated_radial_profile"]["value"]
     if profile and real_profile is not None:
         n = min(len(profile["mean"]), len(real_profile))
         out["profile_rms"] = float(
@@ -354,25 +341,6 @@ def real_bright_profile(cfg: dict) -> np.ndarray:
     return real_bright_targets(cfg).profile
 
 
-def at_real_class_mix(cfg: dict) -> dict:
-    """``cfg`` with ``compose.class_mix`` set to the measured real bright and faint fractions.
-
-    Training may use another mix (``compose.class_mix``), such as more faint beads for
-    practice. Judging at the real mix compares the optics and scenes, not that choice. The
-    real dark-centred detections are left out: they are specks, not beads (README, Known
-    limits).
-    """
-    try:
-        fractions = load_calibration(cfg)["class_fractions"]["value"]
-    except KeyError as error:
-        raise ConfigError("calibration file has no class fractions") from error
-    out = copy.deepcopy(cfg)
-    beads = {BRIGHT: float(fractions[BRIGHT]), FAINT: float(fractions[FAINT])}
-    total = sum(beads.values())
-    out["compose"]["class_mix"] = {c: beads.get(c, 0.0) / total for c in CLASSES}
-    return out
-
-
 def write_report(out: Path, result: dict) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     (out / "realism.json").write_text(json.dumps(result, indent=2, default=float))
@@ -407,10 +375,8 @@ def run_report(
     real = real_frames(cfg, real_per_video)
     log(f"real: {len(real.png)} frames")
     groups: dict[str, list[dict]] = {"generator": [], "old renderer": []}
-    generator_cfg = at_real_class_mix(cfg)
-    log(f"generator class mix (real): {generator_cfg['compose']['class_mix']}")
     for seed in seeds:
-        gen = generated_frames(generator_cfg, library, seed, frames_per_seed)
+        gen = generated_frames(cfg, library, seed, frames_per_seed)
         summary = summarize_set(cfg, gen, profile)
         summary["spectrum_difference"] = spectrum_against_real(gen, real)
         groups["generator"].append(summary)
@@ -458,7 +424,6 @@ def run_report(
     result = {
         "groups": list(groups),
         "metrics": metrics,
-        "class_fractions": {g: [r["class_fractions"] for r in runs] for g, runs in groups.items()},
         "real": {
             **{k: v for k, v in real_summary.items() if k != "bright_profile"},
             "spectrum_difference": bar,
@@ -468,7 +433,7 @@ def run_report(
         "generator_bright_profiles": [r.get("bright_profile") for r in groups["generator"]],
         "verdicts": verdicts,
     }
-    write_side_by_side(real, groups, out, generator_cfg, library, seeds[0])
+    write_side_by_side(real, groups, out, cfg, library, seeds[0])
     return write_report(out, result)
 
 

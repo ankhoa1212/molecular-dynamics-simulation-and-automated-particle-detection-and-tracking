@@ -89,7 +89,7 @@ def test_a_truncated_dump_fails_loudly_and_is_removed(cfg, tmp_path):
     assert not (out / "trunc.lammpstrj.partial").exists()
 
 
-def test_an_interrupted_run_clears_stale_outputs_and_leaves_no_partial_dump(
+def test_an_interrupted_rerun_keeps_the_previous_scene_and_leaves_no_partial_dump(
     cfg, tmp_path, monkeypatch
 ):
     from synthetic_data import lammps_runs
@@ -101,8 +101,9 @@ def test_an_interrupted_run_clears_stale_outputs_and_leaves_no_partial_dump(
     run = plan_scene(cfg, 0.05, seed=3, frames=40, name="cut")
     out = tmp_path / "out"
     out.mkdir()
-    for stale in ("cut.lammpstrj", "cut.lammpstrj.partial", "cut.npz", "cut.log"):
-        (out / stale).write_text("old")  # a previous run's outputs
+    scene = ("cut.json", "cut.lammpstrj", "cut.npz")
+    for name in (*scene, "cut.lammpstrj.partial", "cut.log"):
+        (out / name).write_text("old")  # a previous run's outputs
     seen = {}
 
     def interrupted(cmd, cwd):
@@ -113,8 +114,8 @@ def test_an_interrupted_run_clears_stale_outputs_and_leaves_no_partial_dump(
     monkeypatch.setattr(lammps_runs.subprocess, "run", interrupted)
     with pytest.raises(KeyboardInterrupt):
         run_scene(cfg, run, out)
-    assert seen["stale"] == ["cut.json"]  # old dump, cache and log cleared before the run
-    assert not (out / "cut.lammpstrj").exists()
+    assert seen["stale"] == list(scene)  # old partial dump and log cleared before the run
+    assert all((out / name).read_text() == "old" for name in scene)
     assert not (out / "cut.lammpstrj.partial").exists()
 
 
@@ -206,3 +207,45 @@ def test_short_run_diffuses_without_drift(short_run):
     assert slope == pytest.approx(expected, rel=0.25)
     # No net drift of the whole system.
     assert np.abs(paths[-1].mean(axis=0)).max() < 0.1
+
+
+def _fake_scene(cfg, monkeypatch, fraction, name, **settings):
+    """A complete scene from a stand-in LAMMPS, simulated with ``settings`` in ``lammps``."""
+    from synthetic_data import lammps_runs
+
+    made_with = {**cfg, "lammps": {**cfg["lammps"], **settings}}
+
+    def lammps(cmd, cwd):
+        (Path(cwd) / cmd[cmd.index("dump_file") + 1]).write_text("ITEM: TIMESTEP\n0\n" * 2)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(lammps_runs.subprocess, "run", lammps)
+    monkeypatch.setattr(lammps_runs, "lammps_binary", lambda cfg: "lmp")
+    run = plan_scene(made_with, fraction, seed=1, frames=1, name=name)
+    return run_scene(made_with, run, Path(cfg["output_dir"]) / "lammps")
+
+
+def test_scenes_that_do_not_match_the_config_are_refused(cfg, tmp_path, monkeypatch):
+    from synthetic_data.geometry import current_scenes
+
+    cfg["output_dir"] = str(tmp_path)
+    cfg["lammps"]["area_fractions"] = [0.1, 0.2]
+    a = _fake_scene(cfg, monkeypatch, 0.1, "scene_a")
+    with pytest.raises(ConfigError, match=r"cover area fractions \[0.1\].*lammps-scenes"):
+        current_scenes(cfg)  # an interrupted lammps-scenes left one density out
+    b = _fake_scene(cfg, monkeypatch, 0.2, "scene_b")
+    assert current_scenes(cfg) == [a, b]
+    _fake_scene(cfg, monkeypatch, 0.2, "scene_b", epsilon=0.5, frame_displacement_px=3.0)
+    with pytest.raises(ConfigError, match="scene_b.*epsilon 0.5.*dump_every.*lammps-scenes"):
+        current_scenes(cfg)
+    b.with_suffix(".json").unlink()
+    with pytest.raises(ConfigError, match="has no scene_b.json"):
+        current_scenes(cfg)
+
+
+def test_a_new_dump_drops_the_old_parsed_trajectory(cfg, tmp_path, monkeypatch):
+    cfg["output_dir"] = str(tmp_path)
+    dump = _fake_scene(cfg, monkeypatch, 0.1, "scene_a")
+    dump.with_suffix(".npz").write_text("parsed from the old dump")
+    _fake_scene(cfg, monkeypatch, 0.1, "scene_a")
+    assert not dump.with_suffix(".npz").exists()

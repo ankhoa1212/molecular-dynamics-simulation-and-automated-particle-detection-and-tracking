@@ -103,15 +103,12 @@ class BrightTargets:
     spot_offset_px: dict  # percentiles {p10: px, ...} of the bright-spot offset magnitude
     centre_contrast: dict  # percentiles of the centre contrast
     profile: np.ndarray  # mean contrast of isolated bright beads per 1 px radius bin from 0
-    light_ring_max: float  # strongest light ring (``appearance.light_ring``) a depth may give
+    light_ring_max: float  # strongest light ring a depth may give (config, not measured)
 
 
-# Real centre-contrast percentiles used as targets: p1-p5 hold the 2% dark and faint
-# detections, so the bright fit starts at p25.
+# Real centre-contrast percentiles used as targets. The lowest sit at the cut
+# ``appearance.locate_beads`` makes, not at a property of the beads, so the fit starts at p25.
 CONTRAST_PERCENTILES = ("p25", "p50", "p75", "p95")
-# Real bright-bead percentile that caps the light ring. Noise and neighbours lift the
-# measured ring of some real beads, so their maximum would allow rings no bead has.
-LIGHT_RING_PERCENTILE = "p90"
 
 
 def real_bright_targets(cfg: dict) -> BrightTargets:
@@ -120,10 +117,10 @@ def real_bright_targets(cfg: dict) -> BrightTargets:
     try:
         contrast = record["centre_contrast"]["value"]
         return BrightTargets(
-            spot_offset_px=record["spot_offset"]["value"]["bright"]["magnitude_px"],
+            spot_offset_px=record["spot_offset"]["value"]["magnitude_px"],
             centre_contrast={k: contrast[k] for k in CONTRAST_PERCENTILES},
-            profile=np.array(record["isolated_radial_profile"]["value"]["bright"]["mean"]),
-            light_ring_max=record["light_ring"]["value"]["bright"][LIGHT_RING_PERCENTILE],
+            profile=np.array(record["isolated_radial_profile"]["value"]["mean"]),
+            light_ring_max=get(cfg, "compose.max_light_ring"),
         )
     except KeyError as error:
         raise ConfigError(
@@ -133,10 +130,15 @@ def real_bright_targets(cfg: dict) -> BrightTargets:
 
 def typical_light_ring(cfg: dict) -> tuple[np.ndarray, np.ndarray]:
     """Real beads' typical light-ring height by centre contrast, as (centre contrasts,
-    heights), from the calibration file; ``Library.prepared`` lowers the model's rings to it."""
+    heights), from the calibration file; ``Library.prepared`` lowers the model's rings to it.
+
+    Beads dimmer than ``locate_min_contrast`` aren't measured. Real rings shrink with the
+    centre contrast, so below the dimmest measured group the height falls to 0 at contrast 0
+    rather than staying at that group's height, which would ring grey-centred beads visibly.
+    """
     try:
         typical = load_calibration(cfg)["light_ring"]["value"]["typical"]
-        return np.array(typical["centre_contrast"]), np.array(typical["height"])
+        return np.array([0.0, *typical["centre_contrast"]]), np.array([0.0, *typical["height"]])
     except KeyError as error:
         raise ConfigError(
             f"calibration file lacks {error} (typical light_ring); rerun "
@@ -169,7 +171,7 @@ def usable_bright_depths(
     classes: np.ndarray, rings: np.ndarray, nac_index: int, light_ring_max: float
 ) -> np.ndarray:
     """Mask (n_depths,) of the depths bright beads may use at one condenser NA: bright, and
-    with a light ring no stronger than real bright beads show, at every offset. ``rings``:
+    with a light ring no stronger than ``light_ring_max``, at every offset. ``rings``:
     ``Library.light_ring``, the heights the optics gave, before they are lowered.
 
     From about 0 to +0.3 um the model gives a dim centre inside a light ring of 0.08-0.19.
@@ -184,7 +186,7 @@ def usable_bright_depths(
     if not usable.any():
         raise ConfigError(
             f"no bright library depth has a light ring within {light_ring_max} "
-            "(calibration light_ring)"
+            "(compose.max_light_ring)"
         )
     return usable
 
@@ -318,6 +320,7 @@ def bright_mix(cfg: dict, library: Library, classes: np.ndarray, nac_index: int)
         path.stat().st_mtime_ns if path.exists() else None,
         rule,
         get(cfg, "compose.max_centre_contrast"),
+        get(cfg, "compose.max_light_ring"),
         tuple(clip_caps(cfg)),
     )
     cache = _MIX_CACHE.setdefault(library, {})

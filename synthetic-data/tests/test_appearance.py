@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
@@ -7,8 +9,7 @@ from synthetic_data.appearance import (
     DARK,
     FAINT,
     AppearanceRule,
-    dark_all_around,
-    find_beads,
+    locate_beads,
     measure_beads,
     noise_sigma,
 )
@@ -50,26 +51,32 @@ def test_noise_estimate_ignores_beads():
     assert noise_sigma(frame(SHAPE, beads)) == pytest.approx(NOISE, rel=0.1)
 
 
-def test_find_beads_recovers_bright_and_dark_beads(rule):
+def test_locate_beads_finds_the_bright_centred_beads_only(rule):
     beads, expected = _scene()
-    found = find_beads(frame(SHAPE, beads), rule)
-    visible = np.array([c for c, e in zip(CENTRES, expected) if e != FAINT])
-    distance, _ = cKDTree(found).query(visible)
-    assert np.all(distance < 0.5 * rule.diameter_px)
-    assert len(found) <= len(CENTRES)
+    found = locate_beads(frame(SHAPE, beads), rule)
+    is_bright = np.array([e == BRIGHT for e in expected])
+    distance, _ = cKDTree(found).query(np.array(CENTRES))
+    assert np.all(distance[is_bright] < 2.0)
+    assert np.all(distance[~is_bright] > 0.5 * rule.diameter_px)
+
+
+def test_locate_beads_keeps_beads_above_the_contrast_cut(rule):
+    image = frame((300, 450), [dict(bright((120.0, 150.0)), core=0.6)], seed=1)
+    assert len(locate_beads(image, rule)) == 1
+    assert len(locate_beads(image, replace(rule, locate_min_contrast=0.6))) == 0
 
 
 def test_pure_noise_yields_no_beads(rule):
-    assert len(find_beads(frame(SHAPE, [], seed=3), rule)) == 0
+    assert len(locate_beads(frame(SHAPE, [], seed=3), rule)) == 0
 
 
 def test_no_spurious_beads_at_the_frame_corner(rule):
     image = frame((400, 500), [bright((120.0, 150.0)), bright((360.0, 260.0))], seed=1)
-    assert len(find_beads(image, rule)) == 2
+    assert len(locate_beads(image, rule)) == 2
 
 
 def _found_and_missed(image, centres, rule):
-    found = find_beads(image, rule)
+    found = locate_beads(image, rule)
     near = cKDTree(np.array(centres)).query(found)[0] < 0.5 * rule.diameter_px
     missed = cKDTree(found).query(np.array(centres))[0] >= 0.5 * rule.diameter_px
     return found[~near], np.array(centres)[missed]
@@ -78,8 +85,7 @@ def _found_and_missed(image, centres, rule):
 @pytest.mark.parametrize("step, ring", [(110, -0.5), (160, -0.6)])
 def test_empty_background_beside_beads_is_not_a_bead(rule, step, ring):
     # Dark rings pull the local background down, so bare background near beads sits a few
-    # percent above it, as bright as a dim bead's centre (step 110). Noise on it is not a
-    # dark-centred bead either (step 160).
+    # percent above it, as bright as a dim bead's centre.
     centres = [(x, y) for x in range(100, 900, step) for y in range(100, 700, step)]
     beads = [{"centre": c, "core": 0.8, "ring": ring} for c in centres]
     empty, missed = _found_and_missed(frame((760, 960), beads, seed=4), centres, rule)
@@ -102,17 +108,3 @@ def test_background_ramp_does_not_change_classes(rule):
     ramp = 1500.0 + np.linspace(0, 100, SHAPE[1])[None, :] * np.ones((SHAPE[0], 1))
     meas = measure_beads(frame(SHAPE, beads, background=ramp), np.array(CENTRES), rule)
     assert list(meas.classes) == expected
-
-
-def test_dark_all_around_passes_ringed_beads_not_the_plateau_beside_one(rule):
-    defocused = {"centre": (300.0, 150.0), "core": 0.02, "ring": -0.04}  # faint but ringed
-    image = frame((300, 450), [bright((100.0, 150.0)), defocused], seed=4)
-    centres = np.array(
-        [
-            (100.0, 150.0),  # bright bead
-            (300.0, 150.0),  # faint defocused bead
-            (145.0, 150.0),  # plateau one diameter beside the bright bead: dark one way only
-            (380.0, 60.0),  # empty background
-        ]
-    )
-    assert list(dark_all_around(image, centres, rule)) == [True, True, False, False]

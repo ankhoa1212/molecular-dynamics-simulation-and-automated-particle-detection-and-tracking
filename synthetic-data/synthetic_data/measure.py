@@ -1,7 +1,7 @@
 """Label-free statistics of the real videos that the generator is tuned to (U2).
 
-Everything here reads raw 16-bit frames (12-bit camera values) and no labels. The
-driver ``run_measurements`` visits training and validation videos only, never the
+Everything here reads raw 16-bit frames (12-bit camera values) and no labels, and
+describes the bright-centred beads ``appearance.locate_beads`` finds. The driver ``run_measurements`` visits training and validation videos only, never the
 test split or the verified evaluation videos (R18), and writes each value with its
 provenance to ``calibration/real-2um.yaml``.
 """
@@ -18,13 +18,10 @@ from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 
 from synthetic_data.appearance import (
-    BRIGHT,
-    DARK,
-    FAINT,
     AppearanceRule,
-    find_beads,
     light_ring,
     local_background,
+    locate_beads,
     measure_beads,
     noise_sigma,
     radial_profile,
@@ -40,8 +37,6 @@ from synthetic_data.realdata import (
     read_page,
     excluded_experiments,
 )
-
-CLASSES = (BRIGHT, FAINT, DARK)
 
 
 # --- Per-frame statistics -------------------------------------------------------------
@@ -220,12 +215,11 @@ class FrameStats:
     saturated_fraction: float
     lag1: float
     n_beads: int
-    class_counts: dict
     centre_contrast: np.ndarray
     visibility: np.ndarray
     nn_px: np.ndarray
-    profiles: dict = field(default_factory=dict)  # class -> list of radial profiles
-    offsets: list = field(default_factory=list)  # (dx, dy, class) per isolated bead
+    profiles: list = field(default_factory=list)  # radial profile per isolated bead
+    offsets: list = field(default_factory=list)  # spot offset (dx, dy) per isolated bead
     displacements: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     elongations: list = field(default_factory=list)  # (elongation, displacement px)
 
@@ -241,7 +235,7 @@ def frame_statistics(
     radius = rule.bead_radius_px
     noise = noise_sigma(frame)
     background = local_background(frame, rule)
-    centres = find_beads(frame, rule, noise, background)
+    centres = locate_beads(frame, rule, background)
     meas = measure_beads(frame, centres, rule, noise, background)
     free = bead_free_mask(frame.shape, centres, radius)
     contrast = frame / background - 1.0
@@ -250,20 +244,19 @@ def frame_statistics(
     # Out to 1.5 diameters: an isolated bead's neighbours are at least 2 diameters away, so
     # their discs start beyond this, and the outer fringe (if any) is inside it.
     rmax = profile_rmax or int(np.ceil(1.5 * rule.diameter_px))
-    profiles: dict = {c: [] for c in CLASSES}
-    offsets = []
-    for (x, y), cls in zip(centres[alone], meas.classes[alone]):
+    profiles, offsets = [], []
+    for x, y in centres[alone]:
         prof = radial_profile(contrast, (x, y), rmax)
         if np.all(np.isfinite(prof)):
-            profiles[cls].append(prof)
+            profiles.append(prof)
         offset = spot_offset(contrast, (x, y), radius)
         if offset is not None:
-            offsets.append((offset[0], offset[1], cls))
+            offsets.append(offset)
     displacements = np.zeros((0, 2))
     elongations = []
     lag1 = float("nan")
     if next_frame is not None:
-        following = find_beads(next_frame.astype(np.float32), rule)
+        following = locate_beads(next_frame, rule)
         # Noise correlation from the difference of consecutive frames, in pixels bead-free
         # in both: static structure (dust, illumination, undetected out-of-focus beads)
         # cancels and only the camera noise remains. Dense frames have too few such pixels.
@@ -285,7 +278,6 @@ def frame_statistics(
         saturated_fraction=float(np.mean(frame >= saturation_adu)),
         lag1=lag1,
         n_beads=len(centres),
-        class_counts={c: int(np.sum(meas.classes == c)) for c in CLASSES},
         centre_contrast=meas.centre_contrast,
         visibility=meas.visibility,
         nn_px=nearest_neighbour_px(centres),
@@ -317,8 +309,8 @@ def _pct(values: np.ndarray, qs=(5, 25, 50, 75, 95)) -> dict:
     return {f"p{q}": round(float(np.percentile(values, q)), 4) for q in qs}
 
 
-# Centre-contrast edges between the groups ``typical_light_rings`` averages, inside the
-# class rule's faint band: dim to very bright beads.
+# Centre-contrast edges between the groups ``typical_light_rings`` averages, dim to very
+# bright beads.
 RING_CONTRAST_EDGES = (0.28, 0.5, 0.8, 1.1)
 MIN_RING_BEADS = 20
 
@@ -330,8 +322,7 @@ def typical_light_rings(profiles: np.ndarray, rule: AppearanceRule) -> dict:
     core = max(1, round(rule.bead_radius_px / 3.0))
     area = 2.0 * np.arange(core) + 1.0  # pixels per 1 px radius bin, up to a constant
     centre = profiles[:, :core] @ area / area.sum()
-    t = rule.centre_contrast_threshold
-    group = np.digitize(centre, (-t, t, *RING_CONTRAST_EDGES))
+    group = np.digitize(centre, RING_CONTRAST_EDGES)
     out = {"n": [], "centre_contrast": [], "height": []}
     for g in np.unique(group):
         mine = group == g
@@ -345,23 +336,24 @@ def typical_light_rings(profiles: np.ndarray, rule: AppearanceRule) -> dict:
 
 
 def light_ring_entry(stats: list[FrameStats], rule: AppearanceRule, sources: list[str]) -> dict:
-    """Light-ring height (``appearance.light_ring``) of the isolated beads. By class: the
-    bright p90 limits which depths synthetic bright beads may use (``compose``). ``typical``,
-    by centre contrast: the height synthetic beads' rings are lowered to (``library``)."""
+    """Light-ring height (``appearance.light_ring``) of the isolated beads: the p90 limits
+    which depths synthetic bright beads may use (``compose``). ``typical``, by centre
+    contrast: the height synthetic beads' rings are lowered to (``library``)."""
+    profiles = [p for s in stats for p in s.profiles]
     value = {}
-    for cls in CLASSES:
-        rings = [light_ring(p, rule.bead_radius_px) for s in stats for p in s.profiles[cls]]
-        if rings:
-            value[cls] = {"n": len(rings), **_pct(rings, qs=(5, 25, 50, 75, 90, 95, 99))}
-    profiles = [p for s in stats for cls in CLASSES for p in s.profiles[cls]]
     if profiles:
-        value["typical"] = typical_light_rings(np.array(profiles), rule)
+        rings = [light_ring(p, rule.bead_radius_px) for p in profiles]
+        value = {
+            "n": len(rings),
+            **_pct(rings, qs=(5, 25, 50, 75, 90, 95, 99)),
+            "typical": typical_light_rings(np.array(profiles), rule),
+        }
     return _entry(
         value,
         "contrast (I - B) / B",
         "peak of each isolated bead's radial profile (3 px running mean) from the bead's edge "
-        "to 1.5 diameters, by class; typical: the same for the median profile of beads of "
-        "similar centre contrast",
+        "to 1.5 diameters; typical: the same for the median profile of beads of similar "
+        "centre contrast",
         sources,
     )
 
@@ -425,21 +417,13 @@ def aggregate(stats: list[FrameStats], rule: AppearanceRule, sources: list[str])
     out["beads_per_frame"] = _entry(
         _pct([s.n_beads for s in stats]),
         "beads",
-        "label-free detections (appearance.find_beads) per frame",
-        sources,
-    )
-    totals = {c: sum(s.class_counts[c] for s in stats) for c in CLASSES}
-    n_total = max(1, sum(totals.values()))
-    out["class_fractions"] = _entry(
-        {c: round(totals[c] / n_total, 4) for c in CLASSES},
-        "",
-        "appearance.classify on every detection",
+        "bright-centred beads (appearance.locate_beads) per frame",
         sources,
     )
     out["centre_contrast"] = _entry(
         _pct(np.concatenate([s.centre_contrast for s in stats]), qs=(1, 5, 25, 50, 75, 95, 99)),
         "",
-        "mean (I - B) / B within R/3 of each detection",
+        "mean (I - B) / B within R/3 of each located bead",
         sources,
     )
     out["visibility"] = _entry(
@@ -451,44 +435,40 @@ def aggregate(stats: list[FrameStats], rule: AppearanceRule, sources: list[str])
     out["nearest_neighbour_diameters"] = _entry(
         _pct(nn, qs=(1, 5, 25, 50, 75, 95)),
         "bead diameters",
-        f"nearest label-free detection, in units of the {diameter:.1f} px bead diameter",
+        f"nearest located bead, in units of the {diameter:.1f} px bead diameter",
         sources,
     )
-    profiles = {}
-    for cls in CLASSES:
-        stack = [p for s in stats for p in s.profiles[cls]]
-        if stack:
-            arr = np.array(stack)
-            profiles[cls] = {
-                "n": len(stack),
-                "mean": [round(float(v), 4) for v in arr.mean(0)],
-                "p10": [round(float(v), 4) for v in np.percentile(arr, 10, 0)],
-                "p90": [round(float(v), 4) for v in np.percentile(arr, 90, 0)],
-            }
+    profiles = np.array([p for s in stats for p in s.profiles])
+    profile = {}
+    if len(profiles):
+        profile = {
+            "n": len(profiles),
+            "mean": [round(float(v), 4) for v in profiles.mean(0)],
+            "p10": [round(float(v), 4) for v in np.percentile(profiles, 10, 0)],
+            "p90": [round(float(v), 4) for v in np.percentile(profiles, 90, 0)],
+        }
     out["isolated_radial_profile"] = _entry(
-        profiles,
+        profile,
         "contrast (I - B) / B per 1 px radius bin",
-        "azimuthal mean around beads with no neighbour within 2 diameters, by class",
+        "azimuthal mean around beads with no neighbour within 2 diameters",
         sources,
     )
     out["light_ring"] = light_ring_entry(stats, rule, sources)
-    by_class = {}
-    for cls in CLASSES:
-        vec = np.array([(dx, dy) for dx, dy, c in offsets if c == cls])
-        if len(vec):
-            mag = np.hypot(vec[:, 0], vec[:, 1])
-            unit = vec / np.maximum(mag[:, None], 1e-9)
-            mean_dir = unit.mean(0)
-            by_class[cls] = {
-                "n": len(vec),
-                "magnitude_px": _pct(mag, qs=(10, 25, 50, 75, 90)),
-                "direction_deg": round(float(np.degrees(np.arctan2(mean_dir[1], mean_dir[0]))), 1),
-                "direction_consistency": round(float(np.hypot(*mean_dir)), 3),
-            }
+    offset = {}
+    if offsets:
+        vec = np.array(offsets)
+        mag = np.hypot(vec[:, 0], vec[:, 1])
+        mean_dir = (vec / np.maximum(mag[:, None], 1e-9)).mean(0)
+        offset = {
+            "n": len(vec),
+            "magnitude_px": _pct(mag, qs=(10, 25, 50, 75, 90)),
+            "direction_deg": round(float(np.degrees(np.arctan2(mean_dir[1], mean_dir[0]))), 1),
+            "direction_consistency": round(float(np.hypot(*mean_dir)), 3),
+        }
     out["spot_offset"] = _entry(
-        by_class,
+        offset,
         "px (x right, y down)",
-        "isolated beads: smoothed-maximum spot minus dark-ring centroid, by class",
+        "isolated beads: smoothed-maximum spot minus dark-ring centroid",
         sources,
     )
     disp = np.concatenate([s.displacements for s in stats]) if stats else np.zeros((0, 2))
@@ -547,54 +527,42 @@ def run_measurements(cfg: dict, experiments: list[str] | None = None, log=print)
             f"{sum(s.n_beads for s in stats[-len(pages):])} beads"
         )
     record = aggregate(stats, rule, sources)
-    record["_rule"] = {
-        "bead_radius_px": round(rule.bead_radius_px, 3),
-        "background_sigma_diameters": rule.background_sigma_diameters,
-        "centre_contrast_threshold": rule.centre_contrast_threshold,
-        "faint_visibility": rule.faint_visibility,
-        "min_visibility": rule.min_visibility,
-        "min_side_dip": rule.min_side_dip,
-    }
+    record["_rule"] = _rule_record(rule)
     return record
 
 
+def _rule_record(rule: AppearanceRule) -> dict:
+    """The ``appearance`` settings a measurement depends on."""
+    return {
+        "bead_radius_px": round(rule.bead_radius_px, 3),
+        "background_sigma_diameters": rule.background_sigma_diameters,
+        "locate_min_contrast": rule.locate_min_contrast,
+    }
+
+
 def load_calibration(cfg: dict) -> dict:
-    """The calibration file ``write_calibration`` wrote (``measure.calibration_file``)."""
+    """The calibration file ``write_calibration`` wrote (``measure.calibration_file``),
+    refused if it was measured with other ``appearance`` settings than the config's."""
     path = resolve_path(cfg, "measure.calibration_file")
     if not path.exists():
         raise ConfigError(f"{path} is missing; run `python -m synthetic_data.cli measure`")
     with open(path, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+        record = yaml.safe_load(fh)
+    measured, current = record.get("_rule"), _rule_record(AppearanceRule.from_config(cfg))
+    if measured != current:
+        changed = [k for k in current if (measured or {}).get(k) != current[k]]
+        raise ConfigError(
+            f"{path} was measured with other appearance settings ({', '.join(changed)}); "
+            "rerun `python -m synthetic_data.cli measure`"
+        )
+    return record
 
 
-# Calibration records other commands add (pilot-calibrate); a new measurement keeps them.
-KEPT_RECORDS = ("visibility_threshold",)
 CALIBRATION_HEADER = (
-    "# Label-free measurements of the real 2 um videos (synthetic_data/measure.py), plus the\n"
-    "# records pilot-calibrate adds. Written by synthetic_data.cli; do not edit by hand.\n"
+    "# Label-free measurements of the real 2 um videos (synthetic_data/measure.py).\n"
+    "# Written by `synthetic_data.cli measure`; do not edit by hand.\n"
 )
 
 
-def _read_calibration(path: Path) -> dict:
-    return (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
-
-
-def _write_calibration_file(path: Path, record: dict) -> None:
-    atomic_write_text(path, CALIBRATION_HEADER + yaml.safe_dump(record, sort_keys=False, width=100))
-
-
 def write_calibration(record: dict, path: Path) -> None:
-    """Write a new measurement, keeping the records other commands added (KEPT_RECORDS)."""
-    previous = _read_calibration(path)
-    record = dict(record)
-    for key in KEPT_RECORDS:
-        if key in previous and key not in record:
-            record[key] = previous[key]
-    _write_calibration_file(path, record)
-
-
-def update_calibration(path: Path, key: str, value) -> None:
-    """Set one record (e.g. pilot-calibrate's ``visibility_threshold``), keeping the rest."""
-    record = _read_calibration(path)
-    record[key] = value
-    _write_calibration_file(path, record)
+    atomic_write_text(path, CALIBRATION_HEADER + yaml.safe_dump(record, sort_keys=False, width=100))

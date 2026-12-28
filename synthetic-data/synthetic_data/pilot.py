@@ -1,42 +1,29 @@
 """Pilot kit: build, score and judge the synthetic-data pilot (U11).
 
-Four training groups share the same real videos (the training split minus both
-verified videos) so every comparison changes one thing:
+Three training groups share the same real videos (the training split minus both
+verified videos) and the same LodeSTAR labels, so every comparison changes one thing:
 
-- ``R``: original LodeSTAR labels (the baseline; the existing models trained on the
-  verified videos, so they can't be scored on them);
+- ``R``: the real frames (the baseline; the existing models trained on the verified
+  videos, so they can't be scored on them);
 - ``A``: R plus photometric augmentation (an RF-DETR ``aug_config`` override);
-- ``L``: A plus a box for every label-free bead at or above the visibility threshold with
-  no LodeSTAR box within half a diameter and a dark ring all the way round (corrected
-  faint-bead labels, R19);
-- ``S``: L's real frames plus synthetic frames, so faint beads never get contradictory
-  supervision, with the same augmentation. S trains for proportionally fewer epochs, so
-  every group gets the same number of optimizer steps: R and A were still improving at
-  the epoch cap, so extra steps alone would otherwise count as a gain from the synthetic
-  frames.
-
-L and S pick their best checkpoint against validation frames that carry L's added
-labels too; corrected validation labels are part of the label-fix treatment.
+- ``S``: A plus synthetic frames. S trains for proportionally fewer epochs, so every
+  group gets the same number of optimizer steps: R and A were still improving at the epoch
+  cap, so extra steps alone would otherwise count as a gain from the synthetic frames.
 
 Scoring matches predictions on the 100% Redo frames to the verified centres within
-half a diameter and reports recall per appearance class (the same label-free rule as
-everywhere else), precision and F1, as mean and spread over seeds. The visibility
-threshold comes from the 80% crops only, and nothing is fitted to the 100% Redo frames
-(R18). They aren't fully unseen, though: group L's ring test (``dark_all_around``) was
-added after a check of the first pilot's false positives on them.
+half a diameter and reports recall per appearance class (the same rule as everywhere
+else), precision and F1, as mean and spread over seeds. Nothing is fitted to the 100% Redo
+frames (R18).
 """
 
 from __future__ import annotations
 
 import json
-import multiprocessing as mp
 import re
 import shutil
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pandas as pd
 import yaml
@@ -45,37 +32,25 @@ from scipy.spatial import cKDTree
 
 from detectors_common.tiling import tile_starts
 
-from synthetic_data.appearance import (
-    BRIGHT,
-    DARK,
-    FAINT,
-    AppearanceRule,
-    BeadMeasurement,
-    dark_all_around,
-    find_beads,
-    measure_beads,
-)
+from synthetic_data.appearance import BRIGHT, DARK, FAINT, AppearanceRule, measure_beads
 from synthetic_data.config import ConfigError, get, resolve_path
 from synthetic_data.files import atomic_write_text, file_identity, fingerprint
-from synthetic_data.labels import coco_box, coco_document, yolo_label_text
+from synthetic_data.labels import coco_document, yolo_label_text
 from synthetic_data.realdata import (
     ExcludedVideoError,
     experiment_splits,
     find_video,
     matching_experiment,
-    png_to_page,
     read_page,
     excluded_experiments,
     training_experiments,
 )
 from synthetic_data import verified
 
-GROUPS = ("R", "A", "L", "S")
+GROUPS = ("R", "A", "S")
 PREDICTION_FILE = re.compile(rf"^({'|'.join(map(re.escape, GROUPS))})_seed(\d+)\.csv$", re.I)
 CLASSES = (BRIGHT, FAINT, DARK)
 EVALUATION_SET = "verified-100-redo"
-# Bumped whenever which detections group L adds changes, so cached additions recompute.
-ADDITION_RULE = "visible, unlabeled, dark all around (v2)"
 
 
 def pilot_dir(cfg: dict) -> Path:
@@ -117,250 +92,6 @@ def match(
     r, c = linear_sum_assignment(cost)
     ok = cost[r, c] < big
     return pred_ids[r[ok]], truth_ids[c[ok]]
-
-
-# --- Threshold calibration on the verified 80% crops ----------------------------------
-
-
-def crop_video(cfg: dict, crop: verified.Crop) -> Path:
-    """The raw video of a verified crop, which tunes the threshold, so it must never be the
-    scoring video (R18). Checked on the resolved file, as a short configured name can
-    resolve to it."""
-    path = find_video(cfg, crop.experiment, allow_evaluation=True)
-    if matching_experiment(path.name, [verified.full_frame_experiment(cfg)]):
-        raise ExcludedVideoError(
-            f"crop '{crop.experiment}' resolves to the scoring video {path.name}; the scoring "
-            "video must not set the threshold (R18)"
-        )
-    return path
-
-
-def calibrate_threshold(cfg: dict, log=print) -> dict:
-    """Visibility threshold that best reproduces which beads the reviewers labeled.
-
-    Positives: verified crop beads (visibility measured at their centres). Negatives:
-    label-free detections inside the crop with no verified bead within the match radius.
-    The threshold maximizes F1 of "visibility >= t means labeled".
-    """
-    rule = AppearanceRule.from_config(cfg)
-    radius = match_radius_px(cfg)
-    pos, neg, sources = [], [], []
-    for crop in verified.crops(cfg):
-        path = crop_video(cfg, crop)
-        centres = verified.crop_centres(crop)
-        frames = sorted(centres["frame"].unique())
-        for frame_index in frames:
-            frame = read_page(path, int(frame_index))
-            truth = centres[centres["frame"] == frame_index][["x", "y"]].to_numpy()
-            found = find_beads(frame, rule)
-            found = found[verified.in_crop(crop, found, inset_px=4)]
-            pos.extend(measure_beads(frame, truth, rule).visibility)
-            matched, _ = match(found, truth, radius)
-            unmatched = np.setdiff1d(np.arange(len(found)), matched)
-            if len(unmatched):
-                neg.extend(measure_beads(frame, found[unmatched], rule).visibility)
-        sources.append(f"{crop.csv.parent.name}: {path.name} frames {frames[0]}-{frames[-1]}")
-        log(f"{crop.csv.parent.name}: {len(frames)} frames")
-    pos, neg = np.asarray(pos), np.asarray(neg)
-    fit = threshold_from_visibilities(pos, neg, AppearanceRule.from_config(cfg).min_visibility)
-    return {
-        **fit,
-        "group_l_additions": additions_precision(cfg, log),
-        "reviewer_labeled": {
-            "n": int(len(pos)),
-            "visibility": {f"p{q}": round(float(np.percentile(pos, q)), 3) for q in (1, 5, 25, 50)},
-        },
-        "unlabeled_detections": {"n": int(len(neg))},
-        "method": "F1-optimal visibility cut between verified crop beads and unmatched detections",
-        "sources": sources,
-    }
-
-
-def additions_precision(cfg: dict, log=print) -> dict:
-    """How many of group L's added boxes are real beads, measured on the verified crops.
-
-    In crop frames that also carry LodeSTAR labels, group L adds the detections
-    ``additions`` picks; one counts as real when a reviewer-verified bead lies within the
-    match radius.
-    """
-    with open(resolve_path(cfg, "paths.coco_annotations"), encoding="utf-8") as fh:
-        coco = json.load(fh)
-    rule = AppearanceRule.from_config(cfg)
-    radius = match_radius_px(cfg)
-    threshold = get(cfg, "labels.visibility_threshold")
-    labels = lodestar_centres(coco)
-    added = {c: [0, 0] for c in CLASSES}
-    verified_total = missed_by_lodestar = 0
-    for crop in verified.crops(cfg):
-        path = crop_video(cfg, crop)
-        ids = {}
-        for im in coco["images"]:
-            if matching_experiment(im["file_name"], [crop.experiment]):
-                ids[int(im["file_name"].rsplit("_", 1)[1].split(".")[0])] = im["id"]
-        centres = verified.crop_centres(crop)
-        for frame_index in sorted(set(centres["frame"]) & set(ids)):
-            frame = read_page(path, int(frame_index))
-            truth = centres[centres["frame"] == frame_index][["x", "y"]].to_numpy()
-            found = find_beads(frame, rule)
-            found = found[verified.in_crop(crop, found, inset_px=4)]
-            lodestar = labels.get(ids[frame_index], np.zeros((0, 2)))
-            add, meas = additions(cfg, frame, found, lodestar, threshold)
-            real = cKDTree(truth).query(found)[0] <= radius if len(found) else np.zeros(0, bool)
-            for c in CLASSES:
-                sel = add & (meas.classes == c)
-                added[c][0] += int(sel.sum())
-                added[c][1] += int((sel & real).sum())
-            verified_total += len(truth)
-            if len(lodestar):
-                missed_by_lodestar += int((cKDTree(lodestar).query(truth)[0] > radius).sum())
-            else:
-                missed_by_lodestar += len(truth)
-    total = sum(v[0] for v in added.values())
-    real_total = sum(v[1] for v in added.values())
-    log(f"group L additions on the crops: {total}, {real_total} real beads")
-    return {
-        "added": total,
-        "real": real_total,
-        "precision": round(real_total / total, 4) if total else None,
-        "by_class": {c: {"added": v[0], "real": v[1]} for c, v in added.items()},
-        "verified_beads": verified_total,
-        "verified_beads_lodestar_missed": missed_by_lodestar,
-        "method": f"group L's additions ({ADDITION_RULE}) checked against verified crop "
-        "beads, in crop frames LodeSTAR labeled",
-    }
-
-
-def threshold_from_visibilities(pos: np.ndarray, neg: np.ndarray, floor: float) -> dict:
-    """F1-optimal cut between labeled (``pos``) and unlabeled (``neg``) bead visibilities.
-
-    Thresholds scoring within 0.002 of the best F1 fit equally well. If that plateau
-    reaches down to the detection ``floor``, the data hold no faint beads the reviewers
-    skipped, so they don't identify the rule and the threshold is reported as None.
-    """
-    candidates = np.unique(np.concatenate([pos, neg, [0.0]]))
-    f1 = np.array(
-        [
-            2 * np.sum(pos >= t) / max(2 * np.sum(pos >= t) + np.sum(neg >= t) + np.sum(pos < t), 1)
-            for t in candidates
-        ]
-    )
-    best = int(np.argmax(f1))
-    plateau = candidates[f1 >= f1[best] - 0.002]
-    identified = bool(plateau.min() > floor)
-    return {
-        "visibility_threshold": round(float(candidates[best]), 3) if identified else None,
-        "identified": identified,
-        "f1": round(float(f1[best]), 4),
-        "equally_good_range": [round(float(plateau.min()), 3), round(float(plateau.max()), 3)],
-    }
-
-
-# --- Group L: missed beads ------------------------------------------------------------
-
-
-def lodestar_centres(coco: dict) -> dict[int, np.ndarray]:
-    out: dict[int, list] = {}
-    for a in coco["annotations"]:
-        x, y, w, h = a["bbox"]
-        out.setdefault(a["image_id"], []).append((x + w / 2, y + h / 2))
-    return {k: np.array(v) for k, v in out.items()}
-
-
-def additions(
-    cfg: dict, frame: np.ndarray, found: np.ndarray, lodestar: np.ndarray, threshold: float
-) -> tuple[np.ndarray, BeadMeasurement]:
-    """Which label-free detections ``found`` group L adds as labels, and their measurement.
-
-    A detection is added when it is visible at or above ``threshold``, has no LodeSTAR box
-    within the match radius, and is dark all the way round (``dark_all_around``). The ring
-    test keeps the boxes off the plateaus and hollows beside bright beads, debris and
-    smudges, which made up most additions in the sparse training videos.
-    """
-    rule = AppearanceRule.from_config(cfg)
-    meas = measure_beads(frame, found, rule)
-    add = meas.visibility >= threshold
-    if len(lodestar) and len(found):
-        add &= cKDTree(lodestar).query(found)[0] > match_radius_px(cfg)
-    if add.any():
-        add[add] = dark_all_around(frame, found[add], rule)
-    return add, meas
-
-
-def missed_beads(
-    cfg: dict, file_name: str, lodestar: np.ndarray, threshold: float
-) -> list[tuple[float, float, float]]:
-    """Group L's added beads in one training frame (``additions``): ``(x, y, visibility)``."""
-    rule = AppearanceRule.from_config(cfg)
-    path, page = png_to_page(cfg, file_name)
-    frame = read_page(path, page)
-    found = find_beads(frame, rule)
-    w, h = get(cfg, "frame.width_px"), get(cfg, "frame.height_px")
-    inside = (found[:, 0] >= 0) & (found[:, 0] < w) & (found[:, 1] >= 0) & (found[:, 1] < h)
-    found = found[inside]
-    if not len(found):
-        return []
-    keep, meas = additions(cfg, frame, found, lodestar, threshold)
-    vis = meas.visibility
-    return [(float(x), float(y), float(v)) for (x, y), v in zip(found[keep], vis[keep])]
-
-
-_WORKER: dict = {}
-
-
-def _init_worker(cfg: dict) -> None:
-    _WORKER["cfg"] = cfg
-
-
-def _worker_missed(args: tuple) -> tuple[str, list]:
-    file_name, lodestar, threshold, cache, key = args
-    added = missed_beads(_WORKER["cfg"], file_name, np.asarray(lodestar).reshape(-1, 2), threshold)
-    atomic_write_text(Path(cache), json.dumps({"key": key, "added": added}))
-    return file_name, added
-
-
-def _added_key(cfg: dict, threshold: float, lodestar: list) -> str:
-    """Everything one image's missed-bead result depends on, besides the raw frame."""
-    return fingerprint(
-        {
-            "threshold": threshold,
-            "addition_rule": ADDITION_RULE,
-            "rule": asdict(AppearanceRule.from_config(cfg)),
-            "match_radius_px": match_radius_px(cfg),
-            "frame": [get(cfg, "frame.width_px"), get(cfg, "frame.height_px")],
-            "lodestar": lodestar,
-        }
-    )
-
-
-def added_labels(
-    cfg: dict, coco: dict, images: list[dict], threshold: float, workers: int, log=print
-) -> dict:
-    """Missed beads for every image, cached per image under ``<pilot>/added/``."""
-    cache_dir = pilot_dir(cfg) / "added"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    lodestar = lodestar_centres(coco)
-    result, todo = {}, []
-    for image in images:
-        cache = cache_dir / (Path(image["file_name"]).stem + ".json")
-        boxes = lodestar.get(image["id"], np.zeros((0, 2))).tolist()
-        key = _added_key(cfg, threshold, boxes)
-        if cache.exists():
-            data = json.loads(cache.read_text())
-            if data.get("key") == key:
-                result[image["file_name"]] = data["added"]
-                continue
-        todo.append((image["file_name"], boxes, threshold, str(cache), key))
-    log(f"missed-bead search: {len(result)} cached, {len(todo)} to compute")
-    if todo:
-        context = mp.get_context("spawn")
-        with ProcessPoolExecutor(
-            max(1, workers), mp_context=context, initializer=_init_worker, initargs=(cfg,)
-        ) as pool:
-            for k, (name, added) in enumerate(pool.map(_worker_missed, todo)):
-                result[name] = added
-                if k % 50 == 0:
-                    log(f"  {k + 1}/{len(todo)}")
-    return result
 
 
 # --- Building groups ------------------------------------------------------------------
@@ -525,10 +256,8 @@ def synthetic_entries(cfg: dict, out: Path, run: str) -> list:
     ]
 
 
-def build_groups(
-    cfg: dict, threshold: float, synthetic_run: str | None, workers: int = 1, log=print
-) -> dict:
-    """Write all four groups; returns counts per group.
+def build_groups(cfg: dict, synthetic_run: str | None) -> dict:
+    """Write the groups (S only with a ``synthetic_run``); returns counts per group.
 
     Every refusal happens before any group is written, so a refused build never leaves
     one group rebuilt beside another built from older labels.
@@ -539,8 +268,8 @@ def build_groups(
         synthetic = synthetic_entries(cfg, run_dir(cfg, synthetic_run), synthetic_run)
     elif (pilot_dir(cfg) / "S").exists():
         raise ConfigError(
-            f"group S exists at {pilot_dir(cfg) / 'S'} from an earlier build; rebuilding R, A "
-            "and L without it would leave S on older labels. Rebuild with group S, or move "
+            f"group S exists at {pilot_dir(cfg) / 'S'} from an earlier build; rebuilding R "
+            "and A without it would leave S on older labels. Rebuild with group S, or move "
             "that folder away first"
         )
     with open(resolve_path(cfg, "paths.coco_annotations"), encoding="utf-8") as fh:
@@ -553,62 +282,28 @@ def build_groups(
     by_image: dict[int, list] = {}
     for a in coco["annotations"]:
         by_image.setdefault(a["image_id"], []).append(a["bbox"])
-    box = get(cfg, "labels.box_px")
-    real_r = [
+    real = [
         (images_dir / im["file_name"], im["file_name"], by_image.get(im["id"], [])) for im in images
     ]
-    added = added_labels(cfg, coco, images, threshold, workers, log)
-    real_l = [
-        (src, name, boxes + [coco_box(x, y, box) for x, y, _ in added.get(name, [])])
-        for src, name, boxes in real_r
-    ]
-    counts = {}
+    boxes = sum(len(b) for _, _, b in real)
+    counts = {"R": boxes, "A": boxes, "images": len(real)}
     augmented = {"aug_config": get(cfg, "pilot.augmentation")}
-    write_group(cfg, "R", real_r, experiments)
-    write_group(cfg, "A", real_r, experiments, augmented)
-    write_group(cfg, "L", real_l, experiments, augmented)
-    counts.update(
-        R=sum(len(b) for _, _, b in real_r),
-        L=sum(len(b) for _, _, b in real_l),
-        added=sum(len(v) for v in added.values()),
-        images=len(real_r),
-    )
-    counts["A"] = counts["R"]
+    write_group(cfg, "R", real, experiments)
+    write_group(cfg, "A", real, experiments, augmented)
     if synthetic_run:
         exp_s = {
             "train": experiments["train"] + [experiment_name(synthetic_run)],
             "val": experiments["val"],
         }
-        real_train = sum(1 for _, name, _ in real_l if matching_experiment(name, exp_s["train"]))
+        real_train = sum(1 for _, name, _ in real if matching_experiment(name, exp_s["train"]))
         s_training = step_matched_training(cfg, real_train, real_train + len(synthetic))
-        write_group(cfg, "S", real_l + synthetic, exp_s, {**augmented, **s_training})
+        write_group(cfg, "S", real + synthetic, exp_s, {**augmented, **s_training})
         counts.update(
-            S=counts["L"] + sum(len(b) for _, _, b in synthetic),
+            S=boxes + sum(len(b) for _, _, b in synthetic),
             synthetic_images=len(synthetic),
             S_training=s_training,
         )
-    write_overlays(cfg, real_l, added, pilot_dir(cfg) / "L" / "overlays")
     return counts
-
-
-def write_overlays(
-    cfg: dict, entries: list, added: dict, out: Path, n: int = 6, size: int = 600
-) -> None:
-    """A few crops of group L frames: LodeSTAR boxes green, added boxes red."""
-    out.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(get(cfg, "seed"))
-    candidates = [e for e in entries if added.get(e[1])]
-    for src, name, boxes in [candidates[i] for i in rng.permutation(len(candidates))[:n]]:
-        image = cv2.cvtColor(cv2.imread(str(src), cv2.IMREAD_GRAYSCALE), cv2.COLOR_GRAY2BGR)
-        x, y, _ = added[name][0]
-        x0 = int(np.clip(x - size / 2, 0, image.shape[1] - size))
-        y0 = int(np.clip(y - size / 2, 0, image.shape[0] - size))
-        n_original = len(boxes) - len(added[name])
-        for k, (bx, by, bw, bh) in enumerate(boxes):
-            colour = (0, 200, 0) if k < n_original else (0, 0, 255)
-            cv2.rectangle(image, (int(bx), int(by)), (int(bx + bw), int(by + bh)), colour, 1)
-        crop = image[y0 : y0 + size, x0 : x0 + size]
-        cv2.imwrite(str(out / f"{Path(name).stem}.png"), cv2.resize(crop, None, fx=1.5, fy=1.5))
 
 
 # --- Scoring --------------------------------------------------------------------------
@@ -757,6 +452,9 @@ def _summary(runs: list[dict], key: str) -> tuple[float, float]:
 
 
 Stats = dict[str, tuple[float, float]]
+UNDETERMINED = (
+    "undetermined: gaps count only beyond seed spread; train at least two seeds of A and S"
+)
 
 
 def _beats(stats: Stats, a: str, b: str) -> bool:
@@ -767,34 +465,14 @@ def _beats(stats: Stats, a: str, b: str) -> bool:
 
 
 def _outcome(stats: Stats) -> str:
-    def beats(a: str, b: str) -> bool:
-        return _beats(stats, a, b)
-
-    def ties(a: str, b: str) -> bool:
-        return not beats(a, b) and not beats(b, a)
-
-    if not all(np.isfinite(stats[g][1]) for g in ("S", "L", "A")):
-        # Every outcome compares all three groups, and a group without a seed spread would
-        # make any tie with it vacuous.
-        return (
-            "undetermined: gaps count only beyond seed spread; train at least two seeds of "
-            "A, L and S"
-        )
-    if beats("S", "L") and beats("S", "A"):
-        return "S > L, A: synthetic frames add more than label fixes or augmentation"
-    if beats("S", "L") and beats("A", "S"):
-        return "S > L but A > S: synthetic frames help over label fixes; augmentation more"
-    if beats("S", "L") and ties("S", "A"):
-        return "S > L, S = A: synthetic frames help over label fixes, as much as augmentation"
-    if ties("S", "L") and beats("A", "L") and beats("A", "S"):
-        return "A > S = L: augmentation helps; synthetic frames add nothing over label fixes"
-    if ties("S", "L") and beats("L", "A") and beats("S", "A"):
-        return "S = L > A: the gain comes from fixing labels; prioritize label correction"
-    if beats("L", "S"):
-        return "S < L: synthetic frames hurt; check the realism report for the gap"
-    if ties("S", "L") and ties("L", "A") and ties("S", "A"):
-        return "S = L = A: nothing helped beyond seed spread"
-    return "mixed: see per-group numbers"
+    """How S, the group with synthetic frames, compares with A, the same without them."""
+    if not all(np.isfinite(stats[g][1]) for g in ("S", "A")):
+        return UNDETERMINED
+    if _beats(stats, "S", "A"):
+        return "S > A: synthetic frames help"
+    if _beats(stats, "A", "S"):
+        return "S < A: synthetic frames hurt; check the realism report for the gap"
+    return "S = A: no gap beyond seed spread"
 
 
 def prediction_files(directory: Path) -> list[tuple[str, int, Path]]:
@@ -836,11 +514,7 @@ def _gate(rare: Stats, f1: Stats) -> dict:
     """The go/no-go rule (R22 plus the success criteria): S beats A on faint + dark recall
     beyond seed spread, and S's F1 is not below A's beyond seed spread."""
     if not all(np.isfinite(s[g][1]) for s in (rare, f1) for g in ("S", "A")):
-        return {
-            "go": None,
-            "outcome": "undetermined: gaps count only beyond seed spread; train at least two "
-            "seeds of A and S",
-        }
+        return {"go": None, "outcome": UNDETERMINED}
     rare_ok = _beats(rare, "S", "A")
     f1_ok = not _beats(f1, "A", "S")
     if rare_ok and f1_ok:
@@ -863,17 +537,16 @@ def verdict(results: dict[str, list[dict]], tiles: dict) -> dict:
     The go/no-go gate (``gate``, and ``outcome``) is R22: S must beat A on faint + dark
     ("rare") recall, where synthetic frames should help most, and must not lose F1 to A.
     Real faint and dark beads are under 2% of beads, so their sample size is reported with
-    it. ``f1`` and ``rare_recall`` each describe the full S, L, A ordering, which tells
-    whether a gain comes from the synthetic frames or from L's label fixes.
+    it. ``f1`` and ``rare_recall`` each also say how S compares with A on that score.
 
     ``tiles`` (``tile_load``) says how the predictions were tiled. When more than
     ``MAX_CAPPED_SHARE`` of the verified beads sat in tiles too full for the detector, every
     outcome is "undetermined": the group scores are still reported, but they compare the
     detector's limit rather than its training data.
     """
-    missing = [g for g in ("A", "L", "S") if g not in results]
+    missing = [g for g in ("A", "S") if g not in results]
     if missing:
-        raise ValueError(f"verdict needs groups A, L and S; missing {missing}")
+        raise ValueError(f"verdict needs groups A and S; missing {missing}")
     out = {}
     stats_by_key = {}
     for key in ("f1", "rare_recall"):

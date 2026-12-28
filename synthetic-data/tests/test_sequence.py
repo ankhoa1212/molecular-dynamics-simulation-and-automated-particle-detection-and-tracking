@@ -1,11 +1,12 @@
 import csv
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from synthetic_data.config import load_config
+from synthetic_data.config import ConfigError, load_config
 from synthetic_data.geometry import Trajectory
 from synthetic_data.sequence import (
     assign_track_ids,
@@ -154,3 +155,36 @@ def test_a_crashed_rerun_leaves_no_old_ground_truth_beside_new_frames(
         write_sequence(cfg, small_library, "rerun", 4, dump=dump, log=lambda m: None)
     assert not any((out / name).exists() for name in sequence.SEQUENCE_FILES)
     assert len(list((out / "frames").glob("frame_*.png"))) == 2
+
+
+def test_a_scene_without_isolated_beads_is_an_error_not_a_nan(cfg):
+    grid = np.stack(np.meshgrid(np.arange(10.0), np.arange(10.0)), -1).reshape(-1, 2)
+    traj = Trajectory(np.arange(100), np.repeat(grid[None], 5, axis=0), (10.0, 10.0))
+    with pytest.raises(ConfigError, match="no isolated beads"):
+        choose_stride(cfg, traj, target_px=7.7)
+
+
+def test_the_default_scene_is_never_one_too_dense_to_time(cfg, small_library, monkeypatch):
+    from types import SimpleNamespace
+
+    from synthetic_data import sequence
+
+    fractions = {"a.lammpstrj": 0.3, "b.lammpstrj": 0.6}
+    monkeypatch.setattr(sequence, "current_scenes", lambda cfg: [Path(n) for n in fractions])
+    monkeypatch.setattr(
+        sequence, "check_scene", lambda cfg, d: SimpleNamespace(area_fraction=fractions[d.name])
+    )
+    picked = []
+
+    def load(path, parser_dir):
+        picked.append(path)
+        raise RuntimeError("picked")
+
+    monkeypatch.setattr(sequence, "load_trajectory", load)
+    for n_frames in range(2, 12):
+        with pytest.raises(RuntimeError, match="picked"):
+            write_sequence(cfg, small_library, "run", n_frames)
+    assert set(picked) == {"a.lammpstrj"}
+    cfg["sequence"]["max_area_fraction"] = 0.1
+    with pytest.raises(ConfigError, match="max_area_fraction"):
+        write_sequence(cfg, small_library, "run", 5)

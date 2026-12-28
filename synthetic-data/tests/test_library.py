@@ -1,4 +1,5 @@
 import dataclasses
+import math
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from synthetic_data.library import (
     disk_weight,
     radial_profile_of,
     tilt_grid,
+    visible_centre_px,
 )
 
 from conftest import SMALL  # noqa: E402
@@ -106,7 +108,6 @@ def test_save_load_round_trip_and_mismatch(small, tmp_path):
     small.save(path)
     loaded = Library.load(path, expected=SMALL)
     np.testing.assert_array_equal(loaded.images, small.images)
-    np.testing.assert_array_equal(loaded.spot_shift_px, small.spot_shift_px)
     other = dataclasses.replace(SMALL, pixel_um=0.108)
     with pytest.raises(ConfigError, match="pixel_um"):
         Library.load(path, expected=other)
@@ -174,3 +175,29 @@ def test_blur_softens_edges_and_keeps_background(small):
     assert np.abs(np.diff(soft, axis=1)).max() < 0.5 * np.abs(np.diff(original, axis=1)).max()
     assert soft[0, 0] == pytest.approx(1.0, abs=1e-3)  # far field stays at background
     assert blurred.spot_shift_px.shape == small.spot_shift_px.shape
+
+
+def test_saved_libraries_hold_only_images_and_an_unreadable_file_names_the_fix(small, tmp_path):
+    path = tmp_path / "lib.npz"
+    small.save(path)
+    with np.load(path) as data:
+        assert sorted(data.files) == ["images", "metadata"]
+    assert [p.name for p in tmp_path.iterdir()] == ["lib.npz"]  # no temporary file left
+    path.write_bytes(path.read_bytes()[:1000])  # cut short, as a crash mid-write would
+    with pytest.raises(ConfigError, match="build-library"):
+        Library.load(path)
+
+
+def test_visible_centre_follows_the_dark_ring_beyond_the_geometric_shift():
+    spec = dataclasses.replace(SMALL, depths_um=(1.0,), offsets_na=(0.1,))
+    c, radius = spec.crop_px // 2, spec.bead_radius_um / spec.pixel_um
+    tilt = math.asin(0.1 / spec.n_medium)
+    geometric = 1.0 * math.tan(tilt) / spec.pixel_um
+    yy, xx = np.mgrid[: spec.crop_px, : spec.crop_px]
+    r = np.hypot(xx - (c + geometric + 3.0), yy - c)
+    ringed = 1.0 - 0.3 * np.exp(-(((r - 1.1 * radius) / 3.0) ** 2))
+    images = ringed.astype(np.float32)[None, None, None]
+    assert visible_centre_px(spec, images)[0, 0, 0] == pytest.approx(geometric + 3.0, abs=0.3)
+    # Without a ring to fit, the geometric position stands.
+    flat = np.ones_like(images)
+    assert visible_centre_px(spec, flat)[0, 0, 0] == pytest.approx(geometric)
