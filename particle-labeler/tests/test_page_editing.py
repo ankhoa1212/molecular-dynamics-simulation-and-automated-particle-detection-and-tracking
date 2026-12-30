@@ -230,6 +230,24 @@ def test_marking_a_frame_as_done_mentions_unchecked_particles(new_page):
     assert "2 doubtful particles are not checked yet" in page.text("#notice")
 
 
+def test_centring_moves_all_labels_or_the_selected_ones(new_page, verified):
+    do(verified, 2, "move", ids=[0, 2, 3], dx=6, dy=0)
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.click(256, 40)
+    assert page.text("#centre") == "Centre the selected"
+    page.key("a")
+    assert "Moved 1 label to the centre." in page.text("#notice")
+    assert positions(verified, 2)[2] == pytest.approx((250, 40), abs=0.5)
+    page.key("Escape")
+    page.tab.click("#centre")
+    page.settle()
+    assert "Moved 2 labels to the centre. Left 2 labels alone" in page.text("#notice")
+    assert positions(verified, 2)[0] == pytest.approx((70, 80), abs=0.5)
+    page.key("a")
+    assert "Nothing had to move." in page.text("#notice")
+
+
 def test_crop_mode_cuts_patches_and_leaves_labels_alone(page, training):
     page.key("c")
     page.click(100, 100)

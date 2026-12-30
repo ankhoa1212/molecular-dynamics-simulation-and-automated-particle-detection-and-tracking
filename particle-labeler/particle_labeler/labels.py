@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from particle_labeler.errors import ActionError
 
 MIN_SIZE_PX = 2.0
+MIN_SHIFT_PX = 0.5
 # As written in the saved corrections. The page says "particle" for "bead".
 JUDGEMENTS = ("bead", "not a bead", "unsure")
 
@@ -145,6 +146,16 @@ def move(frame: Frame, ids, dx, dy) -> Change:
             for label in (frame.labels[key],)
         }
     )
+
+
+def place(frame: Frame, places: dict[int, tuple[float, float]]) -> Change:
+    """Put particles at new places. Shifts too small to see are left out."""
+    changed = {}
+    for key, (x, y) in places.items():
+        label = frame.labels[key]
+        if math.hypot(x - label.x, y - label.y) >= MIN_SHIFT_PX:
+            changed[key] = (label, replace(label, x=round(x, 2), y=round(y, 2)))
+    return Change(labels=changed)
 
 
 def resize(frame: Frame, ids, w, h) -> Change:

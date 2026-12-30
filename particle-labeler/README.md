@@ -29,7 +29,7 @@ Label a particle if you can see its own round shape and place its centre:
 
 Frames open as the original picture, scaled from the darkest to the brightest pixel like the training images. Judge from that, because a stronger contrast makes a faint smudge look like a particle. Press `O` to switch to a stronger contrast and back.
 
-A label is a dot at the particle's centre. It takes the set's default size, 40 px for the 2 µm data, unless you give it its own size or draw a box. Mouse actions and shortcuts are under **Help** in the tool.
+A label is a dot at the particle's centre. Automatic labels are often several pixels off. Press `A`, or **Centre all labels**, to move every label in the frame to the centre of its particle, or only the selected ones if there are any. Labels that are close to another one, doubtful, at the edge or without a clear centre stay where they are, so this helps most in sparse frames. One undo takes it all back. It takes the set's default size, 40 px for the 2 µm data, unless you give it its own size or draw a box. Mouse actions and shortcuts are under **Help** in the tool.
 
 To mark a particle as unsure, select it and press `3`.
 

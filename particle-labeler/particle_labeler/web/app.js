@@ -192,6 +192,8 @@ onChange(() => {
   $("previous").disabled = heading() <= 0;
   $("next").disabled = heading() >= state.set.frames.length - 1;
   for (const id of ["selected-w", "selected-h", "selected-default", "selected-delete"]) $(id).disabled = !can;
+  $("centre").textContent = state.selected.size ? "Centre the selected" : "Centre all labels";
+  $("centre").disabled = !can || !frame.labels.length;
   $("selected-unsure").disabled = !can || state.selected.size !== 1;
 
   $("frame-name").textContent = frame?.name ?? "";
@@ -251,6 +253,16 @@ function deleteSelected() {
   if (state.selected.size) act({ type: "delete", ids: [...state.selected] });
 }
 
+async function centre() {
+  if (!state.frame?.labels.length) return;
+  const answer = await act({ type: "centre", ids: [...state.selected] });
+  if (!answer) return;
+  const count = (n) => `${n.toLocaleString("en")} label${n === 1 ? "" : "s"}`;
+  const moved = answer.centred ? `Moved ${count(answer.centred)} to the centre.` : "Nothing had to move.";
+  const left = answer.left && ` Left ${count(answer.left)} alone: crowded, doubtful, unclear or at the edge.`;
+  notify(moved + (left || ""));
+}
+
 function resizeSelected() {
   const values = [$("selected-w"), $("selected-h")].map(({ value }) => Number(value));
   // With mixed sizes one field is still empty after the first is typed: use it for both.
@@ -282,6 +294,7 @@ click("reviewed", toggleReviewed);
 click("keep", () => resolve(true));
 click("restart", () => resolve(false));
 click("selected-delete", deleteSelected);
+click("centre", centre);
 click("selected-unsure", () => judge("unsure"));
 click("selected-default", () => act({ type: "resize", ids: [...state.selected], w: null, h: null }));
 click("size-default", () => setOwnSize(false));
@@ -319,6 +332,7 @@ const KEYS = {
   "+": () => zoom(1.25),
   "=": () => zoom(1.25),
   "-": () => zoom(0.8),
+  a: centre,
   Delete: deleteSelected,
   Backspace: deleteSelected,
   Escape: () => {
@@ -348,7 +362,7 @@ document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || !KEYS[key]) return undefined;
   event.preventDefault();
   // Holding one of these down must not judge the next particles or switch back and forth.
-  if (event.repeat && "123mecfyo".includes(key)) return undefined;
+  if (event.repeat && "123amecfyo".includes(key)) return undefined;
   KEYS[key]();
   return changed();
 });

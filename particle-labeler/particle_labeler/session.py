@@ -12,6 +12,7 @@ from itertools import count
 import numpy as np
 
 from particle_labeler import labels as edits
+from particle_labeler.centre import centred
 from particle_labeler.crops import Crops
 from particle_labeler.doubt import Doubt, doubts, faint
 from particle_labeler.errors import ActionError, ConflictError, FrameError
@@ -185,31 +186,53 @@ class Session:
         with self.lock:
             self.check(version)
             loaded = self._load_to_edit(index)
-            change, selected = self._plan(index, loaded, action)
+            change, told = self._plan(index, loaded, action)
             if change:
                 loaded = self._change(index, loaded, change)
                 self._done.append((index, change))
                 self._undone.clear()
-            return {"selected": selected, **self.describe(index, loaded)}
+            return {**self.describe(index, loaded), **told}
 
-    def _plan(self, index: int, loaded: Loaded, action: dict) -> tuple[Change, list[int]]:
+    def _plan(self, index: int, loaded: Loaded, action: dict) -> tuple[Change, dict]:
+        """The change that an edit makes, and what to tell the page about it."""
         frame, kind = loaded.frame, action.get("type")
         if kind == "add":
             x, y, w, h = (action.get(name) for name in "xywh")
             change = edits.add(frame, x, y, w, h)
             # A second click on the same particle selects it instead of labelling it twice.
             there = edits.nearest(frame, x, y, self.spec.same_particle)
-            return (Change(), [there]) if there is not None else (change, list(change.labels))
+            if there is not None:
+                return Change(), {"selected": [there]}
+            return change, {"selected": list(change.labels)}
         if kind == "judge":
             doubt = self._doubt(index, loaded, action.get("doubt"), action.get("id"))
             judgement = action.get("judgement")
             at, near = (doubt.x, doubt.y), self.spec.same_particle
-            return edits.judge(frame, doubt.key, at, judgement, loaded.source, near), []
+            return edits.judge(frame, doubt.key, at, judgement, loaded.source, near), {}
+        if kind == "centre":
+            return self._centre(index, loaded, action.get("ids"))
         if kind not in EDITS:
             raise ActionError("Unknown edit.")
         edit, names = EDITS[kind]
         change = edit(frame, *(action.get(name) for name in names))
-        return change, [key for key, (_, after) in change.labels.items() if after is not None]
+        there = [key for key, (_, after) in change.labels.items() if after is not None]
+        return change, {"selected": there}
+
+    def _centre(self, index: int, loaded: Loaded, ids) -> tuple[Change, dict]:
+        """Put labels on the centre of their particle: those in ``ids``, or all if it is empty."""
+        labels = loaded.frame.labels
+        if not isinstance(ids, list) or any(key not in labels for key in ids):
+            raise ActionError("A selected particle is no longer in this frame.")
+        ids = ids or [*labels]
+        # What isn't a particle has no centre, and moving it would make it look checked.
+        doubted = [(doubt.x, doubt.y) for doubt in self._doubts(index, loaded) or []]
+        near = self.spec.same_particle
+        sure = [
+            k for k in ids if all(math.dist((labels[k].x, labels[k].y), d) > near for d in doubted)
+        ]
+        places = centred(self.read_pixels(index), labels, sure, self.spec.box_size)
+        change = edits.place(loaded.frame, places)
+        return change, {"centred": len(change.labels), "left": len(ids) - len(places)}
 
     def _doubts(self, index: int, loaded: Loaded) -> list[Doubt] | None:
         """The doubtful particles of a frame, or ``None`` if there is nothing to check them with."""
