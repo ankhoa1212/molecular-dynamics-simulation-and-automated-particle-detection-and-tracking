@@ -140,6 +140,10 @@ class Page:
             "window.labeler?.frame && !labeler.opening && !labeler.loading && !labeler.saving"
             " && !labeler.drag"
         )
+        self.drawn()
+
+    def drawn(self):
+        """Wait until the screen shows the page's state, which is drawn just before a refresh."""
         self.tab.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
     def state(self, code):

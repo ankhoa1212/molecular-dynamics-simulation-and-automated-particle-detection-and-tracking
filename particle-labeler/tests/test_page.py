@@ -34,7 +34,7 @@ def test_dots_stay_on_their_particles_at_every_zoom(page, zoom):
             "z => { labeler.view = {scale: z, x: 300 - 100 * z, y: 300 - 60 * z}; }", zoom
         )
         page.tab.mouse.move(700, 400)
-        page.settle()
+    page.settle()
     assert near(screenshot(page), *page.at(100, 60), (53, 200, 255))
 
 

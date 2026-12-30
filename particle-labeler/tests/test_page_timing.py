@@ -12,14 +12,14 @@ class Held:
     """Holds back the answers to some requests until ``release``."""
 
     def __init__(self, page, address):
-        self.tab, self.routes = page.tab, []
+        self.page, self.tab, self.routes = page, page.tab, []
         self.tab.route(address, self.routes.append)
 
     def wait(self, count=1):
-        """Wait until that many requests are held."""
+        """Wait until that many requests are held, and the screen shows that they are."""
         for _ in range(200):
             if len(self.routes) >= count:
-                return
+                return self.page.drawn()
             self.tab.wait_for_timeout(20)
         raise AssertionError(f"{len(self.routes)} requests came")
 
