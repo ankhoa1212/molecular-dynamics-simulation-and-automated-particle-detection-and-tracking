@@ -103,7 +103,7 @@ def test_images_of_a_verified_video_are_left_out_of_training(data, tmp_path, cap
     (data / "raw" / "Other_dataset" / "labels" / "a.txt").write_text("")
     command = ["--config", str(path), "export", "training"]
     assert main([*command, str(tmp_path / "named"), "Video-20-A-1"]) == 1
-    assert "human-verified" in capsys.readouterr().err
+    assert "testing only" in capsys.readouterr().err
     assert main([*command, str(tmp_path / "all")]) == 0
     assert "Video-20-A-1: left out" in capsys.readouterr().out
     assert [p.name for p in (tmp_path / "all").iterdir()] == ["Other_dataset"]

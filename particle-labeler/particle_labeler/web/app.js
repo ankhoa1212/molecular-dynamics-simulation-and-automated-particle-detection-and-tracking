@@ -1,6 +1,6 @@
 // Start-up, the panels around the picture, and the keyboard.
 
-import { $, changed, editable, notify, onChange, request, state } from "./core.js";
+import { $, changed, dragging, editable, notify, onChange, request, state } from "./core.js";
 import { act, crop, goTo, goToNext, goToNumber, heading, leave, openSet, resolve } from "./frames.js";
 import { cancelDrag } from "./edit.js";
 import { followUndo, judge, stepDoubt, unjudged } from "./doubts.js";
@@ -45,7 +45,7 @@ function showHome() {
       } else if (testing_only && kind !== "verified") {
         const note = document.createElement("small");
         note.className = "note";
-        note.textContent = "This video is also human-verified, so it is never exported for training.";
+        note.textContent = "This video is for testing detectors, so it is never exported for training.";
         button.append(note);
       }
       button.addEventListener("click", () => {
@@ -192,8 +192,8 @@ onChange(() => {
   $("previous").disabled = heading() <= 0;
   $("next").disabled = heading() >= state.set.frames.length - 1;
   for (const id of ["selected-w", "selected-h", "selected-default", "selected-delete"]) $(id).disabled = !can;
-  $("centre").textContent = state.selected.size ? "Centre the selected" : "Centre all labels";
-  $("centre").disabled = !can || !frame.labels.length;
+  $("center").textContent = state.selected.size ? "Center the selected" : "Center all labels";
+  $("center").disabled = !can || !frame.labels.length;
   $("selected-unsure").disabled = !can || state.selected.size !== 1;
 
   $("frame-name").textContent = frame?.name ?? "";
@@ -216,6 +216,7 @@ onChange(() => {
     ? [state.failed ? "Not saved: the particle labeler isn't running" : "The particle labeler isn't running", "failed"]
     : state.opening ? ["Loading", "busy"]
     : state.failed ? ["Not saved", "failed"]
+    : state.centering ? ["Centering", "busy"]
     : state.saving ? ["Saving", "busy"]
     : state.loading ? ["Loading", "busy"]
     : ["Saved", "saved"];
@@ -253,13 +254,21 @@ function deleteSelected() {
   if (state.selected.size) act({ type: "delete", ids: [...state.selected] });
 }
 
-async function centre() {
-  if (!state.frame?.labels.length) return;
-  const answer = await act({ type: "centre", ids: [...state.selected] });
+async function center() {
+  if (!state.frame?.labels.length || dragging()) return;
+  let answer;
+  try {
+    const saved = act({ type: "center", ids: [...state.selected] });
+    state.centering = true; // only now, because it stops every edit, this one too
+    answer = await saved;
+  } finally {
+    state.centering = false;
+    changed();
+  }
   if (!answer) return;
   const count = (n) => `${n.toLocaleString("en")} label${n === 1 ? "" : "s"}`;
-  const moved = answer.centred ? `Moved ${count(answer.centred)} to the centre.` : "Nothing had to move.";
-  const left = answer.left && ` Left ${count(answer.left)} alone: crowded, doubtful, unclear or at the edge.`;
+  const moved = answer.centered ? `Moved ${count(answer.centered)} to the center.` : "Nothing had to move.";
+  const left = answer.left && ` Left ${count(answer.left)} alone: crowded, doubtful, unsure, unclear or at the edge.`;
   notify(moved + (left || ""));
 }
 
@@ -294,7 +303,7 @@ click("reviewed", toggleReviewed);
 click("keep", () => resolve(true));
 click("restart", () => resolve(false));
 click("selected-delete", deleteSelected);
-click("centre", centre);
+click("center", center);
 click("selected-unsure", () => judge("unsure"));
 click("selected-default", () => act({ type: "resize", ids: [...state.selected], w: null, h: null }));
 click("size-default", () => setOwnSize(false));
@@ -332,7 +341,7 @@ const KEYS = {
   "+": () => zoom(1.25),
   "=": () => zoom(1.25),
   "-": () => zoom(0.8),
-  a: centre,
+  a: center,
   Delete: deleteSelected,
   Backspace: deleteSelected,
   Escape: () => {

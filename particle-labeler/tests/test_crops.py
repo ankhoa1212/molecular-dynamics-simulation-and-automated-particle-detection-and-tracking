@@ -87,3 +87,9 @@ def test_only_this_frames_patches_can_be_deleted(training):
     for frame, file in (("frame_00005", name), ("frame_00000", "../frame_00000.png")):
         with pytest.raises(ActionError):
             training.crops.delete(frame, file)
+
+
+def test_a_patch_file_of_absurd_size_is_listed_as_damaged(training, monkeypatch):
+    name = cut(training, 0, 30, 7, 64)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+    assert [patch["w"] for patch in training.crops.listing("frame_00000")] == [0], name

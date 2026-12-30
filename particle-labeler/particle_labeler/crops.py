@@ -48,7 +48,7 @@ class Crops:
                 try:
                     with Image.open(path) as image:
                         width, height = image.size
-                except OSError:
+                except (OSError, Image.DecompressionBombError):
                     width = height = 0
                 y, x = int(match[1]), int(match[2])
                 found.append({"file": path.name, "x": x, "y": y, "w": width, "h": height})

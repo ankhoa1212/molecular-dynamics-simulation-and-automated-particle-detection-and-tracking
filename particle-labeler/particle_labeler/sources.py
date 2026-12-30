@@ -12,7 +12,7 @@ import numpy as np
 from particle_labeler.errors import FrameError, SetError
 from particle_labeler.labels import Label
 
-CENTRE_COLUMNS = ("frame", "x", "y")
+CENTER_COLUMNS = ("frame", "x", "y")
 BOX_COLUMNS = ("frame", "center_x", "center_y", "box_x", "box_y", "box_w", "box_h")
 
 
@@ -41,7 +41,7 @@ class YoloLabels:
 
 
 def parse_yolo(data: bytes, what: str, size: tuple[int, int]) -> list[Label]:
-    """Labels from YOLO text: class, centre x, centre y, width, height, as image fractions."""
+    """Labels from YOLO text: class, center x, center y, width, height, as image fractions."""
     labels = []
     for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
         parts = line.split()
@@ -62,7 +62,7 @@ def parse_yolo(data: bytes, what: str, size: tuple[int, int]) -> list[Label]:
 
 
 class CsvLabels:
-    """One CSV for a whole video: particle centres (``frame,x,y``) or hand-drawn boxes."""
+    """One CSV for a whole video: particle centers (``frame,x,y``) or hand-drawn boxes."""
 
     def __init__(self, path: Path, frame_count: int, size: tuple[int, int], margin: float):
         self.path = path
@@ -82,7 +82,7 @@ class CsvLabels:
     def _read(self, reader) -> tuple[bool, list[list[float]]]:
         header = [name.strip() for name in next(reader, [])]
         has_boxes = all(name in header for name in BOX_COLUMNS)
-        wanted = BOX_COLUMNS if has_boxes else CENTRE_COLUMNS
+        wanted = BOX_COLUMNS if has_boxes else CENTER_COLUMNS
         missing = [name for name in wanted if name not in header]
         if missing:
             raise SetError(f"{self.path.name} has no column {', '.join(missing)}.")
@@ -122,7 +122,7 @@ class CsvLabels:
         rows = self._frames[index]
         fingerprint = hashlib.sha256(rows.tobytes()).hexdigest()
         if self.has_boxes:
-            # The file's own centre is kept. In both verified files it is the box's middle.
+            # The file's own center is kept. In both verified files it is the box's middle.
             return [Label(r[0], r[1], r[4], r[5]) for r in rows.tolist()], fingerprint
         return [Label(x, y) for x, y in rows.tolist()], fingerprint
 

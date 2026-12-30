@@ -109,6 +109,23 @@ def test_training_images_of_a_verified_video_are_for_testing_only(data, registry
     assert registry.add_path(data / "copy" / "video one_dataset").testing_only
 
 
+def test_a_scoring_video_without_verified_labels_is_for_testing_only(data):
+    path = data / "tool" / "label_sets.yaml"
+    settings = {**yaml.safe_load(path.read_text()), "testing": ["Video 20% A_1_*"]}
+    path.write_text(yaml.safe_dump(settings))
+    write_png(data / "raw" / "Video 20% A_10_MMStack_Default.ome_dataset" / "images" / "a.png")
+    (data / "raw" / "Video 20% A_10_MMStack_Default.ome_dataset" / "labels").mkdir()
+    specs = Registry(path).specs
+    assert specs["Video-20-A-1"].testing_only and not specs["Video-20-A-10"].testing_only
+
+
+def test_the_scoring_videos_of_the_repo_are_kept_out_of_training():
+    video = "5 ul Au Citrate + 2.5 ul 1% of 2ul + 2.5 ul pf NaCl Trial 1 40% Light Intensity"
+    registry = Registry()
+    assert registry._for_testing(f"{video}_1_MMStack_Default.ome")
+    assert not registry._for_testing(f"{video}_2_MMStack_Default.ome")
+
+
 def test_two_sets_with_one_name_are_refused_with_both_folders(data, labels_dir):
     copy = data / "raw" / "low" / labels_dir.parent.name
     (copy / "images").mkdir(parents=True)
@@ -134,7 +151,9 @@ def test_a_lone_video_opens_without_labels(data, registry):
 
 
 @pytest.mark.parametrize(
-    "change", [{"box_size_px": 0}, {"corrections_dir": None}, {"verified": [{"id": "a b"}]}]
+    "change",
+    [{"box_size_px": 0}, {"corrections_dir": None}, {"verified": [{"id": "a b"}]}]
+    + [{"testing": "Video 20%"}, {"testing": [20]}],
 )
 def test_a_bad_config_is_refused_by_name(data, change):
     path = data / "tool" / "label_sets.yaml"

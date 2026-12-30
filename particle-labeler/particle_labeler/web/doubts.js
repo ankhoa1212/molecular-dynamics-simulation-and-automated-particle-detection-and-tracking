@@ -1,19 +1,18 @@
 // The doubtful particles of the frame on screen: ringed in the picture, and judged one by one.
 
-import { $, changed, editable, notify, onChange, state } from "./core.js";
+import { $, changed, currentDoubt, dragging, editable, notify, onChange, state } from "./core.js";
 import { act, step } from "./frames.js";
-import { centreOn, fit, hasRing, ringSize } from "./view.js";
+import { centerOn, fit, hasRing, ringSize } from "./view.js";
 
 const ACROSS = 320; // image pixels shown around a particle, enough to compare it with others
 
 const doubts = () => state.frame?.doubtful ?? [];
-const current = () => doubts().find(({ key }) => key === state.doubt);
 
 export const unjudged = (list) => (list ?? []).filter(({ judgement }) => !judgement);
 
 function show(doubt) {
   Object.assign(state, { doubt: doubt.key, selected: new Set() });
-  centreOn(doubt.x, doubt.y, ACROSS);
+  centerOn(doubt.x, doubt.y, ACROSS);
 }
 
 /** The next one without a judgement after a place in the list, or from the top again. */
@@ -26,14 +25,14 @@ function nextUnjudged(after) {
 export function stepDoubt(by) {
   const list = doubts();
   if (!list.length || !editable()) return;
-  const at = list.indexOf(current());
+  const at = list.indexOf(currentDoubt());
   show(at < 0 ? nextUnjudged(-1) ?? list[0] : list[(at + by + list.length) % list.length]);
 }
 
-/** The particle that a judgement is about: the doubtful one, or any other that is selected. */
+/** The particle that a judgement is about: the selected one, or else the current doubtful one. */
 function subject() {
-  if (current()) return { doubt: state.doubt };
-  return state.selected.size === 1 ? { id: [...state.selected][0] } : null;
+  if (state.selected.size === 1) return { id: [...state.selected][0] };
+  return currentDoubt() ? { doubt: state.doubt } : null;
 }
 
 /** Make the ringed particle at an image position the current one, or none if there is none. */
@@ -47,40 +46,41 @@ export function pickDoubt(x, y) {
   changed();
 }
 
-let judging = false;
+const judging = new Set();
 
 export async function judge(judgement) {
-  const { index, doubt } = state;
+  const { index } = state;
+  const doubt = currentDoubt();
   const particle = subject();
-  // A second key press must not judge the next particle before the user has seen it.
-  if (!particle || judging) return;
-  judging = true;
+  const name = particle?.id ?? particle?.doubt;
+  if (!particle || judging.has(name)) return;
+  judging.add(name);
   try {
     const answer = await act({ type: "judge", ...particle, judgement });
-    if (particle.id !== undefined) return; // not on a walk through the list, so stay here
-    // The user may have gone elsewhere while it was saved.
-    if (!answer || state.index !== index || state.loading || state.doubt !== doubt) return;
-    const next = nextUnjudged(doubts().indexOf(current()));
+    if (!answer || !doubt) return; // not on a walk through the list, so stay here
+    // The user may have gone elsewhere while it was saved, or be dragging something.
+    if (state.index !== index || state.loading || dragging() || currentDoubt()?.key !== doubt.key) return;
+    const next = nextUnjudged(doubts().indexOf(currentDoubt()));
     if (next) return show(next);
     state.doubt = null;
     fit();
     const then = answer.reviewed ? "" : " Look for particles without a label, then mark the frame as done.";
     notify(`Every doubtful particle here is checked.${then}`);
   } finally {
-    judging = false;
+    judging.delete(name);
   }
 }
 
 /** Undo or redo, and show the particle whose judgement that changed. */
 export async function followUndo(kind) {
   const doubt = await step(kind);
-  if (doubt && !state.loading && doubts().some(({ key }) => key === doubt.key)) show(doubt);
+  if (doubt && !state.loading && !dragging() && doubts().some(({ key }) => key === doubt.key)) show(doubt);
 }
 
 onChange(() => {
   const list = doubts();
   const left = unjudged(list).length;
-  const doubt = current();
+  const doubt = currentDoubt();
   $("doubt-panel").hidden = !state.frame?.doubtful;
   $("doubt-title").textContent = `${list.length || "No"} doubtful particle${list.length === 1 ? "" : "s"}`;
   let text = "Hardly brighter than the background.";

@@ -114,7 +114,7 @@ aside output { font-variant-numeric: tabular-nums; color: var(--soft); }
 aside label.wide { flex-wrap: nowrap; }
 aside select { flex: 1; padding: 0 4px; }
 .row.size input { flex: 1; }
-.row.size + .row button, #doubt-controls .row button { flex: 1; padding: 0 4px; }
+.row.size + .row button, #doubt-controls .row button { flex: 1 0 auto; padding: 0 4px; }
 #crops { display: grid; gap: 4px; }
 #crops li { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }
 #crops button { height: 24px; }

@@ -34,7 +34,7 @@ def test_dots_stay_on_their_particles_at_every_zoom(page, zoom):
             "z => { labeler.view = {scale: z, x: 300 - 100 * z, y: 300 - 60 * z}; }", zoom
         )
         page.tab.mouse.move(700, 400)
-        page.settle()
+    page.settle()
     assert near(screenshot(page), *page.at(100, 60), (53, 200, 255))
 
 
@@ -236,6 +236,8 @@ def test_nothing_is_cut_off_at_common_window_sizes(new_page, size):
     page = new_page()
     page.tab.set_viewport_size({"width": size[0], "height": size[1]})
     page.open("verified/frame_00000")
+    page.key("e")
+    page.click(50, 60)  # so that the buttons for a selected particle show too
     wide = page.tab.evaluate("document.documentElement.scrollWidth > innerWidth")
     tall = page.tab.evaluate("document.documentElement.scrollHeight > innerHeight")
     assert not wide and not tall

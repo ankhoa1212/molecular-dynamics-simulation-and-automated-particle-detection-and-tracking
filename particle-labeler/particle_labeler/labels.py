@@ -1,6 +1,6 @@
 """One frame's labels, and edits that can be undone.
 
-A label is a particle's centre in image pixels with an optional size. A label without a size takes
+A label is a particle's center in image pixels with an optional size. A label without a size takes
 its set's default when it is exported.
 """
 
@@ -19,7 +19,7 @@ JUDGEMENTS = ("bead", "not a bead", "unsure")
 
 @dataclass(frozen=True)
 class Label:
-    """A particle: centre and, if one was set, width and height, all in image pixels."""
+    """A particle: center and, if one was set, width and height, all in image pixels."""
 
     x: float
     y: float
@@ -106,7 +106,7 @@ def _chosen(frame: Frame, ids) -> list[int]:
 
 
 def nearest(frame: Frame, x: float, y: float, within: float) -> int | None:
-    """The label whose centre is closest to (x, y), if it is no further than ``within`` px."""
+    """The label whose center is closest to (x, y), if it is no further than ``within`` px."""
     best, best_distance = None, within
     for key, label in frame.labels.items():
         distance = math.hypot(label.x - x, label.y - y)
@@ -129,12 +129,12 @@ def add(frame: Frame, x, y, w=None, h=None) -> Change:
 
 
 def move(frame: Frame, ids, dx, dy) -> Change:
-    """Move particles together. The shift is shortened so that no centre leaves the image."""
+    """Move particles together. The shift is shortened so that no center leaves the image."""
     chosen = _chosen(frame, ids)
     dx, dy = number(dx, "shift"), number(dy, "shift")
     xs = [frame.labels[key].x for key in chosen]
     ys = [frame.labels[key].y for key in chosen]
-    # A source label's centre may already be just outside, so 0 must stay a possible shift.
+    # A source label's center may already be just outside, so 0 must stay a possible shift.
     dx = min(max(dx, min(0.0, -min(xs))), max(0.0, frame.size[0] - max(xs)))
     dy = min(max(dy, min(0.0, -min(ys))), max(0.0, frame.size[1] - max(ys)))
     if dx == 0 and dy == 0:
@@ -197,23 +197,33 @@ def review(frame: Frame, reviewed) -> Change:
 
 
 def judge(
-    frame: Frame, key: str, at: tuple[float, float], judgement, source: list[Label], within: float
+    frame: Frame,
+    key: str,
+    at: tuple[float, float],
+    judgement,
+    source: list[Label],
+    within: float,
+    label: int | None = None,
 ) -> Change:
     """Record a judgement on the particle at ``at``, which ``key`` names.
 
-    "Not a particle" also removes the label within ``within`` px of it. Changing that to another
-    judgement brings the source's label back.
+    "Not a particle" also removes ``label``, or else the one within ``within`` px of ``at``. Changing
+    that to another judgement brings a label back there, but not a size that it was given by hand.
     """
     if judgement not in JUDGEMENTS:
         raise ActionError(f"A judgement must be one of: {', '.join(JUDGEMENTS)}.")
     before = frame.judgements.get(key)
     labels: dict[int, tuple[Label | None, Label | None]] = {}
-    here = nearest(frame, *at, within)
-    if judgement == "not a bead" and here is not None:
-        labels[here] = (frame.labels[here], None)
-    elif judgement != "not a bead" and before == "not a bead" and here is None:
-        removed = nearest(Frame.from_source(frame.size, source), *at, within)
-        if removed is not None and removed not in frame.labels:
-            labels[removed] = (None, source[removed])
+    here = nearest(frame, *at, within) if label is None else label
+    if judgement == "not a bead":
+        # Said again of the same position, it doesn't mean a label that was added there since.
+        if here is not None and (label is not None or before != judgement):
+            labels[here] = (frame.labels[here], None)
+    elif before == "not a bead" and here is None:
+        number_there = nearest(Frame.from_source(frame.size, source), *at, within)
+        if number_there is not None and number_there not in frame.labels:
+            labels[number_there] = (None, replace(source[number_there], x=at[0], y=at[1]))
+        else:
+            labels[frame.next_id] = (None, Label(*at))
     judgements = {key: (before, judgement)} if before != judgement else {}
     return Change(labels=labels, judgements=judgements)

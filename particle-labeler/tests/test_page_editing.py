@@ -217,6 +217,45 @@ def test_any_selected_particle_can_be_unsure(new_page, verified):
     assert judged == {"250.0,40.0": "unsure", "70.0,80.0": "unsure"}
 
 
+@pytest.mark.parametrize("key, there", [("2", [0, 1, 2, 3, 4]), ("3", [0, 1, 2, 3, 4, 5])])
+def test_the_keys_judge_the_selected_particle_not_the_ringed_one_beside_it(
+    new_page, verified, key, there
+):
+    do(verified, 2, "add", x=170, y=105)  # inside the ring around (170, 80)
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.click(170, 105)
+    assert page.tab.locator("#doubt-controls").is_visible() is False
+    page.key(key)
+    assert sorted(positions(verified, 2)) == there
+    judged = {"2": "not a bead", "3": "unsure"}[key]
+    assert verified.load(2).frame.judgements == {"170.0,105.0": judged}
+
+
+def test_a_selection_drawn_during_the_walk_takes_over_from_the_ringed_one(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    page.key("]")
+    page.key("r")
+    page.drag((235, 25), (265, 55), shift=True)
+    page.key("3")
+    assert verified.load(2).frame.judgements == {"250.0,40.0": "unsure"}
+    page.key("]")
+    page.drag((110, 120), (140, 150))  # a new box
+    page.key("3")
+    assert set(verified.load(2).frame.judgements.values()) == {"unsure"}
+    assert not any(key.startswith(("170", "60")) for key in verified.load(2).frame.judgements)
+
+
+def test_undoing_a_move_of_a_judged_particle_does_not_move_the_view(new_page, verified):
+    do(verified, 2, "judge", id=2, judgement="unsure")
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.drag((250, 40), (240, 60))
+    view = page.state("view")
+    page.key("Control+z")
+    assert page.state("view") == view and page.state("doubt") is None
+
+
 def test_a_frame_without_doubtful_particles_says_what_to_do(new_page):
     page = new_page().open("verified/frame_00001")
     assert page.text("#doubt-title") == "No doubtful particles"
@@ -230,19 +269,19 @@ def test_marking_a_frame_as_done_mentions_unchecked_particles(new_page):
     assert "2 doubtful particles are not checked yet" in page.text("#notice")
 
 
-def test_centring_moves_all_labels_or_the_selected_ones(new_page, verified):
+def test_centering_moves_all_labels_or_the_selected_ones(new_page, verified):
     do(verified, 2, "move", ids=[0, 2, 3], dx=6, dy=0)
     page = new_page().open("verified/frame_00002")
     page.key("e")
     page.click(256, 40)
-    assert page.text("#centre") == "Centre the selected"
+    assert page.text("#center") == "Center the selected"
     page.key("a")
-    assert "Moved 1 label to the centre." in page.text("#notice")
+    assert "Moved 1 label to the center." in page.text("#notice")
     assert positions(verified, 2)[2] == pytest.approx((250, 40), abs=0.5)
     page.key("Escape")
-    page.tab.click("#centre")
+    page.tab.click("#center")
     page.settle()
-    assert "Moved 2 labels to the centre. Left 2 labels alone" in page.text("#notice")
+    assert "Moved 2 labels to the center. Left 2 labels alone" in page.text("#notice")
     assert positions(verified, 2)[0] == pytest.approx((70, 80), abs=0.5)
     page.key("a")
     assert "Nothing had to move." in page.text("#notice")

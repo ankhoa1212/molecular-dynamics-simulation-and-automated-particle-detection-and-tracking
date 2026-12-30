@@ -17,7 +17,7 @@ from particle_labeler.labels import Frame, nearest
 from particle_labeler.doubt import place
 from particle_labeler.session import Loaded, Session, listed
 from particle_labeler.sets import DATASET_SUFFIX, SetSpec
-from particle_labeler.sources import BOX_COLUMNS, CENTRE_COLUMNS
+from particle_labeler.sources import BOX_COLUMNS, CENTER_COLUMNS
 
 
 @dataclass
@@ -57,11 +57,11 @@ def export(
     if not specs:
         raise ExportError("There is nothing to export.")
     if kind == "training":
-        verified = [spec.id for spec in specs if spec.testing_only]
-        if verified:
+        testing = [spec.id for spec in specs if spec.testing_only]
+        if testing:
             raise ExportError(
-                f"{', '.join(verified)}: this video is human-verified. Such videos are for testing "
-                "only and can't become training data. Export the verified set as csv."
+                f"{', '.join(testing)}: this video is for testing only, so it can't become training "
+                "data. Export it as csv."
             )
     write = _write_dataset if kind == "training" else _write_csv
     partial = out.with_name(f"{out.name}.partial")
@@ -173,13 +173,13 @@ def _number(value: float) -> str:
 
 
 def _write_csv(session: Session, out: Path) -> Counts:
-    """One CSV with the source file's columns. Doubtful particles are marked "unsure"."""
+    """One CSV with the source file's columns. Particles judged unsure are marked "unsure"."""
     counts = Counts()
     spec = session.spec
     boxes = getattr(session.set.labels, "has_boxes", True)
     # Frames of an image folder are found by name, because adding an image shifts the numbers.
     named = isinstance(session.set.frames, FolderFrames)
-    columns = list(BOX_COLUMNS if boxes else CENTRE_COLUMNS)
+    columns = list(BOX_COLUMNS if boxes else CENTER_COLUMNS)
     columns += ["image"] * named + ["judgement"]
     with open(out / f"{spec.id}.csv", "w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")

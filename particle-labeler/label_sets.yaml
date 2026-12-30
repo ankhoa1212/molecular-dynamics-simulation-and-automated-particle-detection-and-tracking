@@ -33,6 +33,12 @@ verified:
     labels: "../data/2um-human-verified/top middle 80 percent data/ground truth.csv"
     check_every: 10
 
+# Other videos that detectors are tested on, by the name of their folder without "_dataset". `*` stands
+# for any text. They keep their automatic labels until someone corrects them here, and are never
+# exported for training either.
+testing:
+  - "* pf NaCl Trial 1 40% Light Intensity_1_MMStack_Default.ome" # lower concentration
+
 # Every <video>_dataset folder (images/ and labels/) at any depth below these is one set.
 training:
   - ../data/2um-automatic-particle-detection-lodestar-data
