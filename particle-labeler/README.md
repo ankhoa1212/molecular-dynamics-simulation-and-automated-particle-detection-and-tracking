@@ -2,9 +2,22 @@
 
 Label particles, correct existing labels and cut LodeSTAR training crops, in the browser. Everything runs on your PC and nothing is uploaded. Other accounts on the same PC can reach the tool while it is open, so don't use it on a shared server.
 
+## Set up
+
+You need `git` and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv gets Python and the rest by itself, and no GPU is needed. On Windows, do all of this inside [WSL](https://learn.microsoft.com/windows/wsl/install), where your `D:` drive is `/mnt/d`.
+
+```bash
+git clone https://github.com/ankhoa1212/molecular-dynamics-simulation-and-automated-particle-detection-and-tracking.git
+cd molecular-dynamics-simulation-and-automated-particle-detection-and-tracking
+ln -s "/path/to/your/data" data      # the folder that holds the videos and labels
+./run.sh particle-labeler sets       # lists what the tool finds there
+```
+
+The videos and labels are not in git. [Using it on another PC](#using-it-on-another-pc) lists what to copy. To label your own pictures you don't need the `data` link, only the last command below.
+
 ## Open it
 
-From the repo root, with the `data` link in place (see the main README):
+From the repo root:
 
 ```bash
 ./run.sh particle-labeler                     # choose from the label sets
@@ -61,13 +74,20 @@ If a frame's image or labels can't be read in full, it opens with the reason and
 
 ## Using it on another PC
 
-The start page shows which folder it is looking in. That is wherever the `data` link in the repo leads, so each user points the link at their own copy of the data:
+Follow [Set up](#set-up) there, and copy these from your data folder. Keep the folder and file names, because the tool finds everything by name.
 
-```bash
-ln -s "/path/to/your/data" data   # from the repo root
-```
+| Copy | When |
+|---|---|
+| `label-corrections/` | Always. This is your work, and only a few MB. |
+| `2um-human-verified/` | For the human-verified videos. About 0.6 GB. |
+| The 100% light `.tif` in `2um-automatic-particle-detection-lodestar-data/2 um Higher Concentration/` | For the human-verified 100% video. 4.2 GB. |
+| Folders ending in `_dataset` in `2um-automatic-particle-detection-lodestar-data/` | For the auto-labelled videos, about 0.25 GB each. Take only those you will work on. |
 
-A set whose files aren't there is listed with the path that was tried. To label something that isn't in the data folder, open it directly with `./run.sh particle-labeler open path/to/images`, or keep your own copy of `label_sets.yaml` and pass it with `./run.sh particle-labeler --config my_sets.yaml open`.
+The other videos (`.tif`) there aren't needed, because the auto-labelled sets open the pictures in their `_dataset` folder.
+
+To move between your own PCs, close the tool, copy `label-corrections/` last, and work on one PC at a time. Bring the folder back the same way. If both have changed since, follow "To collect it" below instead of replacing the folder.
+
+The start page shows which folder the tool is looking in. That is wherever the `data` link leads. A set whose files aren't there is listed with the path that was tried. To label something that isn't in the data folder, open it directly with `./run.sh particle-labeler open path/to/images`, or keep your own copy of `label_sets.yaml` and pass it with `./run.sh particle-labeler --config my_sets.yaml open`.
 
 Corrections of something opened directly belong to that exact folder on that PC. If you move the folder, or someone else opens their own copy, the tool doesn't connect them. For work that several people share, add the video to `label_sets.yaml` instead. The start page lists corrections that belong to no set.
 
@@ -75,7 +95,7 @@ Corrections of something opened directly belong to that exact folder on that PC.
 
 Everyone labels on their own PC, and one person collects the results. Agree first on who does which videos or frames.
 
-**To start**, each person needs this repo, the videos and the original labels, with the same folder and file names as in `label_sets.yaml`. Send them with any file host. Also send your `data/label-corrections` folder, because it holds the corrections made so far. They point their `data` link at their copy, as above.
+**To start**, each person needs the repo and the files listed under [Using it on another PC](#using-it-on-another-pc). Send the files with any file host, including your `label-corrections` folder, because it holds the corrections made so far.
 
 **To hand in work**, a person closes the tool and sends their `data/label-corrections` folder back.
 
