@@ -278,6 +278,7 @@ def test_the_page_says_what_is_missing(new_page, data, training, labels_dir):
     (labels_dir.parent / "images" / "frame_00005.png").unlink()
     page = new_page()
     page.tab.goto(page.address)
+    page.tab.wait_for_selector("#set-list button")
     assert "opened-by-path-12345678" in page.text("#unused")
     page.tab.get_by_role("button", name=re.compile("Video 20% A_1")).click()
     page.settle()
