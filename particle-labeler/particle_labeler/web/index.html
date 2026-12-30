@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Particle labeler</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/style.css">
+<script type="module" src="/web/app.js"></script>
+</head>
+<body>
+<main id="home" hidden>
+  <h1>Particle labeler</h1>
+  <p>Choose what to label. Your original label files are never changed.</p>
+  <p id="data-note" hidden>Looking in <strong id="data-folder"></strong>. This is where the <code>data</code> link in the
+  repo leads. To use another folder, see <code>particle-labeler/README.md</code>.</p>
+  <div id="set-list"></div>
+  <section id="unused" hidden>
+    <h2>Corrections without a set here</h2>
+    <p>They were made in a folder that was opened directly, or in a set whose files are missing.</p>
+    <ul id="unused-folders"></ul>
+  </section>
+</main>
+
+<div id="editor" hidden>
+  <header>
+    <button id="back" title="Go back to the list of videos and image folders">Change video</button>
+    <strong id="set-name"></strong>
+    <span id="other-pictures" class="warn" title="The labels in this set were made on different pictures" hidden>Different pictures</span>
+    <div class="group" role="group" aria-label="Tool">
+      <button id="tool-add" title="Click a particle to add it, or drag to draw a box (E)">Add</button>
+      <button id="tool-select" title="Click a particle to select it, drag to move it (E)">Select</button>
+      <button id="tool-crop" title="Cut out example particles to train a new LodeSTAR model (C)">LodeSTAR crops</button>
+    </div>
+    <div class="group">
+      <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+      <button id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
+    </div>
+    <span class="space"></span>
+    <span id="saved" role="status"></span>
+    <button id="help-button" title="Help and shortcuts (?)">Help</button>
+  </header>
+
+  <section id="stage" aria-label="Frame">
+    <canvas id="canvas"></canvas>
+    <div id="problem" role="alert" hidden>
+      <strong>This frame can't be edited</strong>
+      <p id="problem-text"></p>
+      <div id="problem-actions" class="row" hidden>
+        <button id="keep">Keep the corrections</button>
+        <button id="restart">Start again from the source</button>
+      </div>
+    </div>
+    <div id="notice" role="status" hidden></div>
+  </section>
+
+  <nav aria-label="Frames">
+    <button id="previous" title="Previous frame (Left arrow)" aria-label="Previous frame">&larr;</button>
+    <button id="next" title="Next frame (Right arrow)" aria-label="Next frame">&rarr;</button>
+    <div id="timeline">
+      <canvas id="marks" aria-hidden="true"></canvas>
+      <input type="range" id="time" min="0" step="1" aria-label="Frame">
+      <div id="hint" hidden></div>
+    </div>
+    <label>Frame <input id="go-to" inputmode="numeric" autocomplete="off" title="Type a frame number and press Enter"></label>
+    <span id="progress"></span>
+    <button id="next-to-do" title="Next frame to check that is not done (N)">Next to do</button>
+  </nav>
+
+  <aside aria-label="Settings">
+    <p id="notes" class="warn" role="status" hidden></p>
+    <section>
+      <button id="reviewed" aria-pressed="false" title="Mark that you have finished this frame (M)">Mark as done</button>
+      <label class="wide" title="Next to do stops only at these frames, and the slider marks them">Check <select id="every"></select></label>
+    </section>
+
+    <section id="doubt-panel" hidden>
+      <h2 id="doubt-title"></h2>
+      <p id="doubt-text"></p>
+      <button id="doubt-start" title="Go to the first one (])">Check them</button>
+      <div id="doubt-controls">
+        <div class="stack">
+          <button data-judgement="bead"><kbd>1</kbd> Particle</button>
+          <button data-judgement="not a bead"><kbd>2</kbd> Not a particle</button>
+          <button data-judgement="unsure"><kbd>3</kbd> Unsure</button>
+        </div>
+        <div class="row">
+          <button id="doubt-previous" title="Previous doubtful particle ([)">Previous</button>
+          <button id="doubt-next" title="Next doubtful particle (])">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="particle-panel">
+      <h2>New particle size</h2>
+      <label><input type="radio" name="size" id="size-default"> Default, <span id="default-size"></span> px</label>
+      <label><input type="radio" name="size" id="size-own"> Own size <input type="number" id="own-size" min="2" max="1000" step="1" value="60" aria-label="Own size in pixels"> px</label>
+    </section>
+
+    <section id="selection-panel">
+      <h2 id="selection-title">Nothing selected</h2>
+      <div id="selection-controls">
+        <div class="row size">
+          <input type="number" id="selected-w" min="2" step="any" aria-label="Width in pixels"> x
+          <input type="number" id="selected-h" min="2" step="any" aria-label="Height in pixels"> px
+        </div>
+        <div class="row">
+          <button id="selected-default">Default size</button>
+          <button id="selected-unsure" title="Mark it as unsure, so that scoring can ignore it (3)">Unsure</button>
+          <button id="selected-delete" title="Delete">Delete</button>
+        </div>
+      </div>
+      <button id="centre" title="Move labels to the centre of their particle (A)"></button>
+    </section>
+
+    <section id="crop-panel" hidden>
+      <h2>Crops for training LodeSTAR</h2>
+      <p class="note">Cut out 3 to 10 clear, typical particles to train a new LodeSTAR model, which can then label videos automatically.</p>
+      <label>Click cuts a square of <input type="number" id="crop-side" min="5" max="1000" step="1" value="64"> px</label>
+      <p class="note">Drag to draw another size. Labels are not changed.</p>
+      <ol id="crops"></ol>
+    </section>
+
+    <section>
+      <h2>Show</h2>
+      <div class="group wide" role="group" aria-label="Show particles as">
+        <button data-show="dots">Dots</button>
+        <button data-show="boxes">Boxes</button>
+        <button data-show="both">Both</button>
+        <button data-show="none">None</button>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="contrast-title">Contrast: original</h2>
+      <label class="slider">Darkest <output id="low-value"></output><input type="range" id="low" step="1"></label>
+      <label class="slider">Brightest <output id="high-value"></output><input type="range" id="high" step="1"></label>
+      <p id="contrast-note" class="note" hidden>Faint particles can look brighter than they are.</p>
+      <button id="contrast" title="Switch between the original and your contrast (O)">Use stronger contrast</button>
+    </section>
+  </aside>
+
+  <footer>
+    <span id="frame-name"></span>
+    <span id="count"></span>
+    <span id="pointer"></span>
+    <span class="space"></span>
+    <button id="zoom-out" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
+    <span id="zoom"></span>
+    <button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+    <button id="fit" title="Show the whole frame (R)">Fit</button>
+  </footer>
+</div>
+
+<dialog id="pictures" aria-labelledby="pictures-title">
+  <h2 id="pictures-title">These labels were made on different pictures</h2>
+  <p>The video or images on this PC are not the ones this set was corrected on. The labels may sit in the wrong
+  places. Best is to get the same file as the person who corrected it.</p>
+  <p>Continue only if you know that the pictures show the same particles in the same places.</p>
+  <form method="dialog" class="row"><button value="back" autofocus>Go back</button><button value="continue">Continue anyway</button></form>
+</dialog>
+
+<dialog id="help" aria-label="Help">
+  <h2 tabindex="-1" autofocus>What to label</h2>
+  <p>Label a particle if you can see its own round shape, grey or bright, and can place its centre. It doesn't need a
+  dark border. Leave out grey gaps between particles, which take their shape from the neighbours, and rings, smudges and
+  dark spots. If you can't tell, or can't place the centre, mark it as unsure.</p>
+  <p>Where a grey particle lies in front of a bright one, decide on each by itself. Label the bright one if at least half
+  of its round outline shows, and mark it as unsure if it is only a bright spot. At the edge of the picture, label a
+  particle if its centre is inside.</p>
+  <p>Judge from the original picture. Change the contrast only to check what you are looking at.</p>
+  <h2>How to check a video</h2>
+  <p>The slider marks the frames to check. In each one, judge the <strong class="doubt">ringed particles</strong>, look for
+  particles without a label, and mark the frame as done. Then go to the next one with <kbd>N</kbd>.</p>
+  <p>A ringed particle is hardly brighter than the background. It may be a wrong label, or a sharp grey particle.
+  "Not a particle" deletes its label. "Unsure" keeps it with a dashed ring. You can select any other particle and press
+  <kbd>3</kbd> to mark it as unsure too.</p>
+  <h2>Mouse</h2>
+  <table>
+    <tr><th></th><th>Click</th><th>Drag</th></tr>
+    <tr><th>Add</th><td>Adds a particle at its centre</td><td>Draws a box, or moves the selected particle if you drag its centre</td></tr>
+    <tr><th>Select</th><td>Selects a particle</td><td>Moves the selected particles</td></tr>
+    <tr><th>LodeSTAR crops</th><td>Cuts out a training picture</td><td>Draws its square</td></tr>
+  </table>
+  <p>Hold Shift and drag to select every particle in a rectangle. Shift and click adds a particle to the selection.
+  Use the wheel to zoom and the right button to move around.</p>
+  <h2>Keys</h2>
+  <dl>
+    <div><dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>Previous or next frame</dd></div>
+    <div><dt><kbd>N</kbd></dt><dd>Next frame to check</dd></div>
+    <div><dt><kbd>M</kbd></dt><dd>Mark the frame as done</dd></div>
+    <div><dt><kbd>E</kbd></dt><dd>Switch between Add and Select</dd></div>
+    <div><dt><kbd>C</kbd></dt><dd>LodeSTAR crops on or off</dd></div>
+    <div><dt><kbd>F</kbd></dt><dd>Default or own particle size</dd></div>
+    <div><dt><kbd>Y</kbd></dt><dd>Dots, boxes, both or none</dd></div>
+    <div><dt><kbd>O</kbd></dt><dd>Original or your contrast</dd></div>
+    <div><dt><kbd>A</kbd></dt><dd>Centre all labels, or the selected ones</dd></div>
+    <div><dt><kbd>Delete</kbd></dt><dd>Delete the selected particles</dd></div>
+    <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo, with Shift to redo</dd></div>
+    <div><dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd></div>
+    <div><dt><kbd>+</kbd> <kbd>&minus;</kbd> <kbd>R</kbd></dt><dd>Zoom in, out, or fit</dd></div>
+    <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next doubtful particle</dd></div>
+    <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>It is a particle, not a particle, unsure</dd></div>
+  </dl>
+  <h2>Where the work goes</h2>
+  <p>Every edit is saved at once in <span id="corrections"></span></p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+</body>
+</html>

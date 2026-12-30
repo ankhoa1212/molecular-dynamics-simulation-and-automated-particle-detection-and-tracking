@@ -1,0 +1,38 @@
+# The label sets the particle labeler offers. Paths are relative to this file, and `*` may stand for
+# part of a name as long as it matches exactly one file.
+
+# Corrected labels go here. The files named below are only ever read.
+corrections_dir: ../data/label-corrections
+
+# Size given to a dot when labels are exported for training. 40 px is what the autolabeler used
+# for every label the 2 um detectors were trained on (data-setup/lodestar_autolabeler.py).
+box_size_px: 40
+
+# Human-verified videos. They are for testing detectors, so they can be exported as CSV only. An
+# auto-labelled training set of the same video is never exported for training either. It is found
+# by the video's name. If the verified file was cut from a longer or larger video, name that one
+# under `cut_from`. `check_every: 10` offers every 10th frame to check, which are the ones detectors
+# are scored on. Without it, the tool picks a step that gives at most 30 frames.
+verified:
+  - id: verified-100
+    name: "Verified: higher concentration, 100% light"
+    # The labels sit beside 100short.tif, but that file is the 80% video. They belong to this one.
+    video: "../data/2um-automatic-particle-detection-lodestar-data/2 um Higher Concentration/NaCl + 2um PS + Au Cit 100%*.tif"
+    labels: "../data/2um-human-verified/100 percent data/ground_truth_100.csv"
+    check_every: 10
+  - id: verified-80-lower
+    name: "Verified: higher concentration, 80% light, lower crop"
+    video: "../data/2um-human-verified/lower 80 percent data/lower80tiff.tif"
+    cut_from: "../data/2um-automatic-particle-detection-lodestar-data/2 um Higher Concentration/2um PS + Au Cit + NaCl 80%*.tif"
+    labels: "../data/2um-human-verified/lower 80 percent data/ground truth.csv"
+    check_every: 10
+  - id: verified-80-top-middle
+    name: "Verified: higher concentration, 80% light, top middle crop"
+    video: "../data/2um-human-verified/top middle 80 percent data/uppermiddle80.tif"
+    cut_from: "../data/2um-automatic-particle-detection-lodestar-data/2 um Higher Concentration/2um PS + Au Cit + NaCl 80%*.tif"
+    labels: "../data/2um-human-verified/top middle 80 percent data/ground truth.csv"
+    check_every: 10
+
+# Every <video>_dataset folder (images/ and labels/) at any depth below these is one set.
+training:
+  - ../data/2um-automatic-particle-detection-lodestar-data

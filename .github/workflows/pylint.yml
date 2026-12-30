@@ -163,7 +163,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        subproject: [rf-detr, particle-tracking, verification, detectors-common, data-setup, trackers-common]
+        subproject: [rf-detr, particle-tracking, verification, detectors-common, data-setup, trackers-common, particle-labeler]
 
     steps:
       - name: Checkout
@@ -173,6 +173,13 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           version: "latest"
+
+      - name: Install the browser for the page tests
+        if: matrix.subproject == 'particle-labeler'
+        working-directory: particle-labeler
+        run: |
+          uv sync
+          uv run playwright install --with-deps --only-shell chromium
 
       - name: Run ${{ matrix.subproject }} tests
         working-directory: ${{ matrix.subproject }}

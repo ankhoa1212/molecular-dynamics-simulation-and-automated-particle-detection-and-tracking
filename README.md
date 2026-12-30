@@ -22,6 +22,7 @@ End-to-end pipeline for running molecular dynamics simulations, auto-labeling mi
 molecular-dynamics-simulation/
 ├── lammps-scripts/          # LAMMPS simulation scripts and analysis tools
 ├── data-setup/              # LodeSTAR auto-labeling pipeline (generates YOLO labels)
+├── particle-labeler/        # Browser tool: label particles, correct labels, cut LodeSTAR crops
 ├── rf-detr/                 # RF-DETR training, evaluation, weights, and venv
 │   ├── checkpoints/         # Trained RF-DETR checkpoints
 │   ├── rf-detr-base.pth     # Pretrained base weights
@@ -124,6 +125,8 @@ pip install -r requirements.txt
 ```
 
 **Workflow: Crop → Train → Auto-label → Verify → Export**
+
+> `particle-labeler/` is the new browser version of the GUI used in steps 2 and 5. It saves corrections separately instead of overwriting labels, so prefer it for reviewing real labels: `./run.sh particle-labeler`. See [`particle-labeler/README.md`](particle-labeler/README.md).
 
 **Step 1 — Extract frames from TIFF:**
 
@@ -394,6 +397,7 @@ tracks.csv  +  annotated video
 
 ```bash
 ./run.sh label ...       # -> data-setup/lodestar_autolabeler.py
+./run.sh particle-labeler ...  # -> particle-labeler/ (opens in the browser)
 ./run.sh track ...       # -> particle-tracking/track.py
 ./run.sh render ...      # -> verification/render.py
 ./run.sh benchmark ...   # -> verification/benchmark.py
@@ -450,11 +454,13 @@ Reports are written to `lint-reports/` (pylint text, JSON, and a summary). Fix a
 
 ### Testing
 
-CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, and `trackers-common/` test suites on every push and PR, and blocks on failure — same as Black. Run them yourself before opening a PR:
+CI runs the `rf-detr/`, `particle-tracking/`, `verification/`, `detectors-common/`, `data-setup/`, `trackers-common/`, and `particle-labeler/` test suites on every push and PR, and blocks on failure — same as Black. Run them yourself before opening a PR:
 
 ```bash
 cd <subproject> && uv run pytest tests/ -v
 ```
+
+The `particle-labeler/` tests need a browser, installed once with `uv run playwright install chromium --only-shell` in that folder.
 
 `yolov12/` has no test suite yet, and `lammps-scripts/` doesn't either despite having a `test/` directory (it currently holds only fixture data).
 
