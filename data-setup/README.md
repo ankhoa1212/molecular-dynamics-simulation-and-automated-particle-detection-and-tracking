@@ -133,6 +133,9 @@ Pre-tuned configs are in `data-setup/configs/`. Pass `--config configs/autolabel
 ---
 
 ### Step 5 — Human Review (`crop_tool.py` — Label Mode)
+
+> **Label Mode saves straight into the label files and can shift or lose labels on dense frames.** Use the browser tool instead: `./run.sh particle-labeler` from the repo root. See [`particle-labeler/README.md`](../particle-labeler/README.md).
+
 Open the autolabeler's output folder to review and verify the model's predictions before exporting.
 
 ```bash
@@ -355,7 +358,7 @@ Run once with `--plot` to inspect the overlay and calibrate `--radius-scale`.
 
 ## Manual Verification & Correction — `crop_tool.py` (Label Mode)
 
-After running the autolabeler, open its output in **Label Mode** to review and correct predictions before exporting to your training framework.
+After running the autolabeler, open its output in **Label Mode** to review and correct predictions before exporting to your training framework. For real labels, use [`particle-labeler/`](../particle-labeler/README.md) instead, because Label Mode can shift or lose labels on dense frames.
 
 ```bash
 # Open autolabeler output directly
