@@ -18,11 +18,21 @@ WIDTH, HEIGHT = 320, 220
 
 
 def spread_labels(count, box=(40, 40)):
-    """YOLO lines for ``count`` beads spread over a 3200x2200 frame, some past the edges."""
+    """YOLO lines for ``count`` particles spread over a 3200x2200 frame, some past the edges."""
     rng = np.random.default_rng(1)
     xs, ys = rng.uniform(-5, 3205, count), rng.uniform(-5, 2205, count)
     size = f"{box[0] / 3200:.6f} {box[1] / 2200:.6f}"
     return "".join(f"0 {x / 3200:.6f} {y / 2200:.6f} {size}\n" for x, y in zip(xs, ys))
+
+
+def picture(particles, faint=()):
+    """A 16-bit frame with a bright disc for each particle, and a dim one for each faint one."""
+    pixels = np.random.default_rng(3).integers(950, 1050, (HEIGHT, WIDTH), dtype=np.uint16)
+    ys, xs = np.mgrid[:HEIGHT, :WIDTH]
+    for light, places in ((3000, particles), (200, faint)):
+        for x, y in places:
+            pixels[np.hypot(xs - x, ys - y) <= 9] += light
+    return pixels
 
 
 def write_png(path: Path, shape=(HEIGHT, WIDTH), seed=0):
@@ -42,20 +52,22 @@ def data(tmp_path):
     labels = dataset / "labels"
     labels.mkdir()
     size = f"{40 / WIDTH:.6f} {40 / HEIGHT:.6f}"
-    beads = [(50, 60), (100, 60), (150, 60), (200, 160)]
-    text = "".join(f"0 {x / WIDTH:.6f} {y / HEIGHT:.6f} {size}\n" for x, y in beads)
+    particles = [(50, 60), (100, 60), (150, 60), (200, 160)]
+    text = "".join(f"0 {x / WIDTH:.6f} {y / HEIGHT:.6f} {size}\n" for x, y in particles)
     for number in range(3):  # the fourth frame has no label file
         (labels / f"frame_{number * 5:05d}.txt").write_text(text if number < 2 else "")
 
     verified = tmp_path / "verified"
     verified.mkdir()
-    pages = np.random.default_rng(3).integers(400, 5000, (3, HEIGHT, WIDTH), dtype=np.uint16)
-    tifffile.imwrite(verified / "video one.tif", pages, photometric="minisblack")
+    pages = [
+        picture([(50, 60)], faint=[(100, 0)]),
+        picture([(30, 40)]),
+        picture([(70, 80), (250, 40), (250, 160)], faint=[(170, 80), (60, 150)]),
+    ]
+    tifffile.imwrite(verified / "video one.tif", np.stack(pages), photometric="minisblack")
     rows = ["0,50.0,60.0", "0,100.0,0.0", "1,30.5,40.25", "2,70.0,80.0", "2,170.0,80.0"]
+    rows += ["2,250.0,40.0", "2,250.0,160.0", "2,60.0,150.0"]
     (verified / "truth.csv").write_text("frame,x,y\n" + "\n".join(rows) + "\n")
-    (verified / "points.csv").write_text(
-        "frame,x,y,cls\n2,170.0,80.0,dark\n0,100.0,0.0,faint\n1,200.0,200.0,faint\n"
-    )
 
     config = tmp_path / "tool" / "label_sets.yaml"
     config.parent.mkdir()
@@ -64,7 +76,6 @@ def data(tmp_path):
         "name": "Verified video",
         "video": "../verified/video*.tif",
         "labels": "../verified/truth.csv",
-        "points": "../verified/points.csv",
     }
     settings = {
         "corrections_dir": "../corrections",

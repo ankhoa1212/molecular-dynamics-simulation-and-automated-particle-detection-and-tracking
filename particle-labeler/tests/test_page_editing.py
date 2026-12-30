@@ -14,10 +14,10 @@ def test_one_click_adds_one_dot_where_the_pointer_is(page, training, zoom):
     if zoom != "fit":
         page.tab.evaluate("labeler.view = {scale: 4, x: 300 - 250 * 4, y: 300 - 100 * 4}")
     page.click(250, 100)
-    (bead,) = [b for key, b in saved(training).items() if key == 4]
-    assert (bead.x, bead.y) == pytest.approx((250, 100), abs=1)
-    assert bead.w is None
-    assert page.text("#count") == "5 beads" and page.text("#saved") == "Saved"
+    (particle,) = [b for key, b in saved(training).items() if key == 4]
+    assert (particle.x, particle.y) == pytest.approx((250, 100), abs=1)
+    assert particle.w is None
+    assert page.text("#count") == "5 particles" and page.text("#saved") == "Saved"
 
 
 def test_an_own_size_is_used_until_it_is_switched_off(page, training):
@@ -25,15 +25,15 @@ def test_an_own_size_is_used_until_it_is_switched_off(page, training):
     page.click(250, 100)
     page.key("f")
     page.click(280, 30)
-    beads = saved(training)
-    assert (beads[4].w, beads[4].h) == (60, 60) and beads[5].w is None
+    particles = saved(training)
+    assert (particles[4].w, particles[4].h) == (60, 60) and particles[5].w is None
 
 
 def test_dragging_in_add_draws_a_box(page, training):
     page.drag((220, 70), (280, 122))
-    bead = saved(training)[4]
-    assert (bead.x, bead.y) == pytest.approx((250, 96), abs=1)
-    assert (bead.w, bead.h) == pytest.approx((60, 52), abs=1)
+    particle = saved(training)[4]
+    assert (particle.x, particle.y) == pytest.approx((250, 96), abs=1)
+    assert (particle.w, particle.h) == pytest.approx((60, 52), abs=1)
 
 
 def test_a_shaky_click_is_still_a_click(page, training):
@@ -46,7 +46,7 @@ def test_a_shaky_click_is_still_a_click(page, training):
     assert saved(training)[4].w is None
 
 
-def test_moving_a_bead_when_zoomed_out_keeps_its_size(page, training):
+def test_moving_a_particle_when_zoomed_out_keeps_its_size(page, training):
     """The old tool squashed a 40 px box to 5 px here."""
     page.tab.evaluate("labeler.view = {scale: 0.4, x: 200, y: 200}")
     before = saved(training)[3]
@@ -62,15 +62,17 @@ def test_dragging_near_a_corner_resizes_only_when_zoomed_in(page, training):
     page.tab.evaluate("labeler.view = {scale: 4, x: -400, y: -300}")
     page.click(200, 160)
     page.drag((220, 180), (230, 186))
-    bead = saved(training)[3]
-    assert (bead.w, bead.h) == pytest.approx((50, 46), abs=1)
-    assert (bead.x - bead.w / 2, bead.y - bead.h / 2) == pytest.approx((180, 140), abs=0.5)
+    particle = saved(training)[3]
+    assert (particle.w, particle.h) == pytest.approx((50, 46), abs=1)
+    assert (particle.x - particle.w / 2, particle.y - particle.h / 2) == pytest.approx(
+        (180, 140), abs=0.5
+    )
 
 
 def test_a_rectangle_selects_and_delete_and_undo_act_on_all_of_it(page, training):
     before = positions(training, 0)
     page.drag((30, 40), (170, 80), shift=True)
-    assert page.text("#selection-title") == "3 beads selected"
+    assert page.text("#selection-title") == "3 particles selected"
     page.key("Delete")
     assert set(positions(training, 0)) == {3}
     page.key("Control+z")
@@ -84,19 +86,19 @@ def test_resizing_the_selection_and_going_back_to_the_default(page, training):
     page.tab.fill("#selected-w", "60")
     page.tab.press("#selected-w", "Enter")
     page.settle()
-    beads = saved(training)
-    assert [beads[key].w for key in (0, 1)] == [60, 60]
-    assert beads[2].w == pytest.approx(40, abs=0.01)
+    particles = saved(training)
+    assert [particles[key].w for key in (0, 1)] == [60, 60]
+    assert particles[2].w == pytest.approx(40, abs=0.01)
     page.tab.click("#selected-default")
     page.settle()
     assert saved(training)[0].w is None
 
 
-def test_a_click_on_a_labelled_bead_does_not_label_it_twice(page):
+def test_a_click_on_a_labelled_particle_does_not_label_it_twice(page):
     page.click(102, 61)
     assert len(page.labels()) == 4
-    assert "already a bead here" in page.text("#notice")
-    assert page.text("#selection-title") == "1 bead selected"
+    assert "already a particle here" in page.text("#notice")
+    assert page.text("#selection-title") == "1 particle selected"
 
 
 def test_undo_goes_back_to_the_frame_of_the_edit(page, training):
@@ -142,7 +144,7 @@ def test_a_second_tab_makes_the_first_reload_not_overwrite(page, new_page, train
     assert len(positions(training, 0)) == 6
 
 
-def test_keys_typed_into_a_field_do_not_edit_beads(page, training):
+def test_keys_typed_into_a_field_do_not_edit_particles(page, training):
     page.drag((30, 40), (170, 80), shift=True)
     page.tab.click("#own-size")
     page.tab.keyboard.press("Delete")
@@ -150,36 +152,82 @@ def test_keys_typed_into_a_field_do_not_edit_beads(page, training):
     assert len(positions(training, 0)) == 4
 
 
-def test_judging_points_steps_through_the_list_and_undo_steps_back(new_page, verified):
-    page = new_page().open("verified/frame_00001")
-    page.tab.click("#point-start")
+def rings(page):
+    """The places of the ringed particles on screen."""
+    return page.tab.evaluate(
+        "import('/web/view.js').then(({ hasRing }) =>"
+        " labeler.frame.doubtful.filter(hasRing).map(({ x, y }) => [x, y]))"
+    )
+
+
+def test_doubtful_particles_are_ringed_and_judged_within_the_frame(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    assert page.text("#doubt-title") == "2 doubtful particles"
+    assert rings(page) == [[170, 80], [60, 150]]
+    page.tab.click("#doubt-start")
     page.settle()
-    assert page.state("index") == 0 and "Point 1 of 3, faint" in page.text("#point-text")
+    assert "Number 1. 2 left" in page.text("#doubt-text")
     page.key("2")
-    page.settle()
-    assert positions(verified, 0) == {0: (50, 60)}
-    assert page.state("index") == 1 and "No label here" in page.text("#point-text")
+    assert sorted(positions(verified, 2)) == [0, 2, 3, 4]
+    assert "Number 2. 1 left" in page.text("#doubt-text")
     page.key("3")
-    page.settle()
-    assert page.state("index") == 2 and "Point 3 of 3, dark" in page.text("#point-text")
+    assert page.state("index") == 2 and page.state("doubt") is None
+    assert "Every doubtful particle here is checked" in page.text("#notice")
+    assert page.text("#doubt-text") == "All checked." and rings(page) == [[60, 150]]
     page.key("Control+z")
     page.key("Control+z")
-    page.tab.wait_for_function("labeler.point === 0 && labeler.index === 0")
-    assert len(positions(verified, 0)) == 2
-    assert "0 of 3 judged" in page.text("#point-text")
+    assert page.state("doubt") == "170.0,80.0" and rings(page) == [[170, 80], [60, 150]]
+    assert len(positions(verified, 2)) == 5
 
 
-def test_judging_continues_after_reopening(new_page, verified):
-    do(verified, 0, "judge", point="100.0,0.0", judgement="bead")
-    page = new_page().open("verified/frame_00000")
-    assert page.text("#point-start") == "Continue"
-    page.tab.click("#point-start")
+def test_judging_goes_on_with_what_is_left(new_page, verified):
+    do(verified, 2, "judge", doubt="170.0,80.0", judgement="bead")
+    page = new_page().open("verified/frame_00002")
+    assert page.text("#doubt-start") == "Continue" and "1 left" in page.text("#doubt-text")
+    page.key("]")
+    assert page.state("doubt") == "60.0,150.0"
+    page.key("[")
+    assert page.state("doubt") == "170.0,80.0"
+
+
+def test_a_click_chooses_the_ringed_particle_that_the_keys_judge(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.click(60, 150)
+    assert page.state("doubt") == "60.0,150.0"
+    page.click(250, 40)  # an ordinary particle, so 2 must not delete the one before it
+    assert page.state("doubt") is None
+    page.click(170, 80)
+    page.key("2")
+    assert sorted(positions(verified, 2)) == [0, 2, 3, 4]
+
+
+def test_any_selected_particle_can_be_unsure(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.click(250, 40)
+    page.key("3")
+    assert [250, 40] in rings(page) and page.text("#doubt-title") == "3 doubtful particles"
+    page.key("Escape")
+    page.key("3")  # nothing is chosen
+    page.click(70, 80)
+    page.tab.click("#selected-unsure")
     page.settle()
-    assert page.state("point") == 1
-    page.key("1")
-    page.key("1")
-    page.tab.wait_for_function("labeler.set.points.every(p => p.judgement)")
-    assert "Every point is judged" in page.text("#notice")
+    judged = verified.load(2).frame.judgements
+    assert judged == {"250.0,40.0": "unsure", "70.0,80.0": "unsure"}
+
+
+def test_a_frame_without_doubtful_particles_says_what_to_do(new_page):
+    page = new_page().open("verified/frame_00001")
+    assert page.text("#doubt-title") == "No doubtful particles"
+    assert "without a label" in page.text("#doubt-text")
+    assert not page.tab.locator("#doubt-start").is_visible()
+
+
+def test_marking_a_frame_as_done_mentions_unchecked_particles(new_page):
+    page = new_page().open("verified/frame_00002")
+    page.key("m")
+    assert "2 doubtful particles are not checked yet" in page.text("#notice")
 
 
 def test_crop_mode_cuts_patches_and_leaves_labels_alone(page, training):
@@ -205,25 +253,25 @@ def test_a_new_dot_can_be_nudged_without_leaving_add(page, training):
     page.click(250, 100)
     assert page.tab.locator("#canvas").get_attribute("data-grab") == "true"
     page.drag((250, 100), (262, 107))
-    beads = saved(training)
-    assert len(beads) == 5 and page.state("tool") == "add"
-    assert (beads[4].x, beads[4].y) == pytest.approx((262, 107), abs=1)
+    particles = saved(training)
+    assert len(particles) == 5 and page.state("tool") == "add"
+    assert (particles[4].x, particles[4].y) == pytest.approx((262, 107), abs=1)
     page.key("Control+z")
     assert positions(training, 0)[4] == pytest.approx((250, 100), abs=1)
 
 
-def test_a_box_can_still_be_drawn_beside_or_over_other_beads(page, training):
+def test_a_box_can_still_be_drawn_beside_or_over_other_particles(page, training):
     before = positions(training, 0)
-    page.click(102, 61)  # selects the bead at (100, 60)
-    page.drag((120, 80), (170, 120))  # starts on the corner of the selected bead
-    page.drag((50, 60), (90, 110))  # starts on the middle of a bead that isn't selected
-    beads = saved(training)
-    assert len(beads) == 6
-    assert (beads[4].w, beads[5].w) == pytest.approx((50, 40), abs=1)
+    page.click(102, 61)  # selects the particle at (100, 60)
+    page.drag((120, 80), (170, 120))  # starts on the corner of the selected particle
+    page.drag((50, 60), (90, 110))  # starts on the middle of a particle that isn't selected
+    particles = saved(training)
+    assert len(particles) == 6
+    assert (particles[4].w, particles[5].w) == pytest.approx((50, 40), abs=1)
     assert {key: positions(training, 0)[key] for key in before} == before
 
 
-def test_a_click_near_the_selected_bead_still_adds_when_zoomed_out(page, training):
+def test_a_click_near_the_selected_particle_still_adds_when_zoomed_out(page, training):
     page.tab.evaluate("labeler.view = {scale: 0.3, x: 200, y: 200}")
     page.click(100, 60)
     page.click(100, 74)

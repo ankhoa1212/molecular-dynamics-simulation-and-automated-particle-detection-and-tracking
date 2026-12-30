@@ -34,7 +34,7 @@ def go(page, place):
 
 def test_nothing_can_be_edited_while_another_set_opens(page, training, verified):
     page.key("e")
-    page.click(50, 60)  # a selected bead, which Delete would remove
+    page.click(50, 60)  # a selected particle, which Delete would remove
     held = Held(page, "**/api/sets/verified")
     go(page, "verified")
     held.wait()
@@ -94,22 +94,18 @@ def test_quick_undos_across_frames_all_count(page, training):
     assert "not saved" not in page.text("#notice")
 
 
-def test_undoing_a_judgement_in_another_frame_shows_its_point(new_page, verified):
+def test_undoing_a_judgement_shows_its_particle(new_page, verified):
     page = new_page().open("verified/frame_00000")
-    page.tab.click("#point-start")
-    page.settle()
-    page.key("1")
-    page.tab.wait_for_function("labeler.index === 1 && !labeler.loading")
-    page.key("r")
+    page.key("]")
+    page.key("1")  # the last one here, so the page shows the whole frame again
     page.key("Control+z")
-    page.tab.wait_for_function("labeler.point === 0 && labeler.index === 0 && !labeler.loading")
-    page.settle()
+    assert page.state("doubt") == "100.0,0.0"
     box = page.tab.locator("#canvas").bounding_box()
     middle = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     assert page.at(100, 0) == pytest.approx(middle, abs=1)
 
 
-def test_a_late_answer_does_not_change_which_bead_is_dragged(page, training):
+def test_a_late_answer_does_not_change_which_particle_is_dragged(page, training):
     page.key("e")
     held = Held(page, "**/frames/0/act")
     before = positions(training, 0)
@@ -201,19 +197,17 @@ def test_a_restart_while_the_start_page_is_open_changes_nothing(page, running):
 
 
 def test_holding_a_key_judges_or_marks_only_once(new_page, verified):
-    page = new_page().open("verified/frame_00000")
-    page.tab.click("#point-start")
-    page.settle()
+    page = new_page().open("verified/frame_00002")
+    page.key("]")
     page.tab.keyboard.down("1")
-    page.tab.wait_for_function("labeler.point === 1 && !labeler.loading")
+    page.tab.wait_for_function("labeler.doubt === '60.0,150.0' && !labeler.loading")
     page.settle()
     for _ in range(3):
         page.tab.keyboard.down("1")  # what a held key sends again
         page.tab.wait_for_timeout(60)
     page.tab.keyboard.up("1")
     page.settle()
-    judged = [point["judgement"] for point in page.state("set.points")]
-    assert judged == ["bead", None, None]
+    assert [doubt["judgement"] for doubt in page.state("frame.doubtful")] == ["bead", None]
 
 
 def test_the_page_says_what_is_missing(new_page, data, training, labels_dir):

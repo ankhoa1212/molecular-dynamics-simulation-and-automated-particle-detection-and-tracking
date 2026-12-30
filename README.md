@@ -22,7 +22,7 @@ End-to-end pipeline for running molecular dynamics simulations, auto-labeling mi
 molecular-dynamics-simulation/
 ├── lammps-scripts/          # LAMMPS simulation scripts and analysis tools
 ├── data-setup/              # LodeSTAR auto-labeling pipeline (generates YOLO labels)
-├── particle-labeler/        # Browser tool: label beads, correct labels, cut LodeSTAR crops
+├── particle-labeler/        # Browser tool: label particles, correct labels, cut LodeSTAR crops
 ├── rf-detr/                 # RF-DETR training, evaluation, weights, and venv
 │   ├── checkpoints/         # Trained RF-DETR checkpoints
 │   ├── rf-detr-base.pth     # Pretrained base weights

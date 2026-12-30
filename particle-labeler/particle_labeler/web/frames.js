@@ -1,7 +1,7 @@
 // Opening sets, moving between frames, and sending edits, one at a time and in order.
 
 import {
-  $, Offline, Refused, changed, editable, fetchOk, framePath, notify, request, setPath, state,
+  $, Offline, Refused, changed, editable, fetchOk, framePath, notify, request, setPath, state, toCheck,
 } from "./core.js";
 import { fit, showContrast } from "./view.js";
 
@@ -60,9 +60,6 @@ function accept(answer) {
     edited: answer.edited,
     error: Boolean(answer.error),
   });
-  for (const point of state.set.points) {
-    if (point.frame === index && !answer.error) point.judgement = answer.judgements[point.key] ?? null;
-  }
   if (!sameFrame && state.frame) {
     // The version and the undo history belong to the whole set.
     const { version, can_undo, can_redo } = answer;
@@ -120,7 +117,7 @@ async function walk() {
     }
     // The picture and its labels change together, never one before the other.
     const first = !state.image;
-    if (index !== state.index) state.selected = new Set();
+    if (index !== state.index) Object.assign(state, { selected: new Set(), doubt: null });
     state.index = index;
     state.frame = null;
     state.image = image instanceof Error ? null : image;
@@ -136,7 +133,10 @@ async function walk() {
   }
   state.loading = false;
   changed();
-  if (state.index + 1 < state.set.frames.length) loadPixels(state.index + 1).catch(() => {});
+  // Have the pictures ready that the user is most likely to ask for next.
+  for (const index of new Set([state.index + 1, nextToDo()])) {
+    if (index in state.set.frames && index !== state.index) loadPixels(index).catch(() => {});
+  }
 }
 
 /** Nothing can be edited until this is answered. */
@@ -166,6 +166,21 @@ export function leave() {
   return () => mine === choice;
 }
 
+const stepKey = (set) => `check-every/${set.id}`;
+
+/** The user's own choice of frames to check in this set, or else the set's. */
+function chosenStep(set) {
+  const own = Number(localStorage.getItem(stepKey(set)));
+  return Number.isInteger(own) && own > 0 ? own : set.check_every;
+}
+
+export function checkEvery(step) {
+  state.every = step;
+  if (step === state.set.check_every) localStorage.removeItem(stepKey(state.set));
+  else localStorage.setItem(stepKey(state.set), step);
+  changed();
+}
+
 /** Open a set after leave(), unless the user chooses something else meanwhile. */
 export async function openSet(id, frameName, latest, again = false) {
   await walking;
@@ -174,8 +189,8 @@ export async function openSet(id, frameName, latest, again = false) {
   if (!latest()) return;
   pixels.clear();
   Object.assign(state, {
-    set, index: -1, frame: null, image: null, selected: new Set(), point: null, drag: null,
-    opening: false, unsure: set.other_pictures,
+    set, index: -1, frame: null, image: null, selected: new Set(), doubt: null, drag: null,
+    opening: false, unsure: set.other_pictures, every: chosenStep(set),
   });
   if (!again) Object.assign(state, { failed: false, contrast: null, changed: false });
   keepView = again;
@@ -256,17 +271,24 @@ export function act(action) {
   });
 }
 
-/** Take back or repeat the last edit, going to the frame it was in. */
+/**
+ * Take back or repeat the last edit, going to the frame it was in. Resolves to the doubtful particle
+ * whose judgement changed, if there is one in the frame on screen.
+ */
 export function step(kind) {
   return send(async () => {
     const answer = await request(`${setPath()}/${kind}`, { version: state.frame.version });
+    const before = new Map(state.frame.doubtful?.map(({ key, judgement }) => [key, judgement]));
     if (answer.frame === null) {
       notify(kind === "undo" ? "Nothing to undo." : "Nothing to redo.");
-    } else if (!accept(answer)) {
+      return null;
+    }
+    if (!accept(answer)) {
       notify(`The edit was in ${answer.name}.`);
       goTo(answer.frame);
+      return null;
     }
-    return answer;
+    return answer.doubtful?.find(({ key, judgement }) => judgement !== (before.get(key) ?? null)) ?? null;
   });
 }
 
@@ -288,13 +310,20 @@ export function resolve(keep) {
   });
 }
 
-export function nextUnreviewed() {
+/** The next frame to check that isn't done, looking past the end and round to the start. */
+function nextToDo() {
   const { frames } = state.set;
   for (let ahead = 1; ahead <= frames.length; ahead++) {
     const index = (heading() + ahead) % frames.length;
-    if (!frames[index].reviewed) return index === heading() ? notify("This is the last frame to do.") : goTo(index);
+    if (toCheck(index) && !frames[index].reviewed) return index;
   }
-  return notify("Every frame is done.");
+  return -1;
+}
+
+export function goToNext() {
+  const index = nextToDo();
+  if (index < 0) return notify(state.every === 1 ? "Every frame is done." : "Every frame to check is done.");
+  return index === heading() ? notify("This is the last frame to do.") : goTo(index);
 }
 
 export function goToNumber(text) {

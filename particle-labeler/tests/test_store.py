@@ -147,7 +147,7 @@ def test_no_edit_ever_touches_a_source_file(data, training, verified):
     training.undo(training.version)
     training.redo(training.version)
     do(verified, 0, "delete", ids=[0])
-    do(verified, 0, "judge", point="100.0,0.0", judgement="not a bead")
+    do(verified, 0, "judge", doubt="100.0,0.0", judgement="not a bead")
     assert state() == before
 
 
@@ -198,7 +198,7 @@ def test_a_damaged_corrections_file_blocks_only_its_frame(training, line, old, n
 
 
 def test_labels_changed_under_an_open_page_are_loaded_again_first(training, labels_dir):
-    """The same label number can then mean another bead."""
+    """The same label number can then mean another particle."""
     path = labels_dir / "frame_00000.txt"
     do(training, 1, "delete", ids=[0])
     training.describe(0)

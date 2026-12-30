@@ -32,7 +32,7 @@ def boxes(path, size=(320, 220)):
 
 
 def edit(session):
-    """Clear frame 1, and give frame 0 a plain dot, a drawn box and a moved bead."""
+    """Clear frame 1, and give frame 0 a plain dot, a drawn box and a moved particle."""
     do(session, 1, "delete", ids=[0, 1, 2, 3])
     do(session, 0, "add", x=250.3, y=100.7)
     do(session, 0, "add", x=280, y=30, w=60, h=52)
@@ -79,7 +79,7 @@ def test_both_detectors_get_the_same_corrected_labels(tmp_path, training):
         for one, other in zip(wanted, found):
             assert one == pytest.approx(other, abs=0.02)
         if name.endswith("00005.png"):
-            assert found == []  # the cleared frame is there, with no beads
+            assert found == []  # the cleared frame is there, with no particles
         if name.endswith("00000.png"):
             assert found[4] == pytest.approx([230.3, 80.7, 40, 40], abs=0.02)
             assert found[5] == pytest.approx([250, 4, 60, 52], abs=0.02)
@@ -119,16 +119,6 @@ def test_corrected_frames_that_are_not_here_stop_the_export(tmp_path, training, 
     assert not (tmp_path / "out").exists()
 
 
-def test_unsure_marks_survive_a_missing_list_of_points(data, tmp_path, verified):
-    do(verified, 0, "judge", point="100.0,0.0", judgement="unsure")
-    (data / "verified" / "points.csv").unlink()
-    session = Session(verified.spec)
-    assert "points.csv" in session.overview()["notes"][0]
-    export([session.spec], tmp_path / "out", "csv")
-    exported = rows(tmp_path / "out" / "verified.csv")
-    assert [r["x"] for r in exported if r["judgement"] == "unsure"] == ["100"]
-
-
 def test_an_export_into_a_training_folder_is_refused(data, capsys):
     """The tool would find it there and refuse to start, because two sets have the same name."""
     config = ["--config", str(data / "tool" / "label_sets.yaml")]
@@ -147,9 +137,10 @@ def test_verified_csv_without_edits_equals_the_source(data, tmp_path, verified):
     assert {r["judgement"] for r in exported} == {""}
 
 
-def test_unsure_beads_are_marked_even_after_a_nudge(tmp_path, verified):
-    do(verified, 0, "judge", point="100.0,0.0", judgement="unsure")
-    do(verified, 2, "judge", point="170.0,80.0", judgement="not a bead")
+def test_unsure_particles_are_marked_even_after_a_nudge(tmp_path, verified):
+    do(verified, 0, "judge", doubt="100.0,0.0", judgement="unsure")
+    do(verified, 2, "judge", doubt="170.0,80.0", judgement="not a bead")
+    do(verified, 2, "judge", id=4, judgement="bead")
     do(verified, 0, "move", ids=[1], dx=2, dy=3)
     export([verified.spec], tmp_path / "out", "csv")
     exported = rows(tmp_path / "out" / "verified.csv")
@@ -158,6 +149,9 @@ def test_unsure_beads_are_marked_even_after_a_nudge(tmp_path, verified):
         ("0", "102", "unsure"),
         ("1", "30.5", ""),
         ("2", "70", ""),
+        ("2", "250", ""),
+        ("2", "250", ""),
+        ("2", "60", ""),
     ]
 
 
@@ -165,7 +159,6 @@ def test_hand_drawn_boxes_keep_the_sources_columns(data, tmp_path, registry):
     header = "frame,center_x,center_y,box_x,box_y,box_w,box_h"
     text = header + "\n0,151.0,62.0,89.0,0.0,124.0,124.0\n"
     (data / "verified" / "truth.csv").write_text(text)
-    (data / "verified" / "points.csv").unlink()
     session = Session(registry.specs["verified"])
     do(session, 0, "add", x=30, y=40)
     export([session.spec], tmp_path / "out", "csv")

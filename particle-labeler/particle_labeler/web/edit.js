@@ -1,13 +1,14 @@
-// The mouse: adding, selecting, moving and resizing beads, and cutting patches.
+// The mouse: adding, selecting, moving and resizing particles, and cutting patches.
 
 import { $, changed, editable, notify, onChange, sizeOf, state } from "./core.js";
+import { pickDoubt } from "./doubts.js";
 import { act, crop } from "./frames.js";
 import { HANDLE, canvas, handles, pan, toImage, zoom } from "./view.js";
 
 const CLICK = 5; // a press that moves less than this many screen pixels is a click
 
-/** The bead whose centre is closest to an image position, if the position is on that bead. */
-function beadAt(x, y) {
+/** The particle whose centre is closest to an image position, if the position is on that particle. */
+function particleAt(x, y) {
   let best = null;
   let least = Infinity;
   for (const label of state.frame.labels) {
@@ -18,10 +19,10 @@ function beadAt(x, y) {
   return best;
 }
 
-/** In Add, the selected bead that a drag from this image position would move. */
+/** In Add, the selected particle that a drag from this image position would move. */
 function grabbedAt(x, y) {
   if (state.tool !== "add" || !editable()) return null;
-  // Only the middle counts, so that a box for the bead next to it can still be drawn.
+  // Only the middle counts, so that a box for the particle next to it can still be drawn.
   let least = Math.max(state.set.box_size / 4, CLICK / state.view.scale);
   let best = null;
   for (const label of state.frame.labels) {
@@ -52,15 +53,15 @@ function start(event) {
     const far = [cx - (handle.sx * w) / 2, cy - (handle.sy * h) / 2];
     return { ...press, kind: "corner", id, far, handle, x: cx, y: cy, w, h, px: x, py: y };
   }
-  const bead = beadAt(ix, iy);
-  if (!bead) return { ...press, kind: "rectangle" };
-  return { ...press, ...move(bead[0]) };
+  const particle = particleAt(ix, iy);
+  if (!particle) return { ...press, kind: "rectangle" };
+  return { ...press, ...move(particle[0]) };
 }
 
-/** A drag of a bead, along with the rest of the selection if it is part of that. */
-function move(bead) {
+/** A drag of a particle, along with the rest of the selection if it is part of that. */
+function move(particle) {
   // Kept in the drag, because the answer to an earlier edit may still change the selection.
-  const ids = new Set(state.selected.has(bead) ? state.selected : [bead]);
+  const ids = new Set(state.selected.has(particle) ? state.selected : [particle]);
   return { kind: "move", ids, dx: 0, dy: 0 };
 }
 
@@ -91,22 +92,23 @@ function follow(drag, event) {
   }
 }
 
-async function addBead(x, y, w, h) {
+async function addParticle(x, y, w, h) {
   const { width, height } = state.image;
   if (x < 0 || y < 0 || x > width || y > height) return;
   const before = state.frame.labels.length;
   const answer = await act({ type: "add", x, y, w, h });
-  if (answer && answer.labels.length === before) notify("There is already a bead here, so it was selected.");
+  if (answer && answer.labels.length === before) notify("There is already a particle here, so it was selected.");
 }
 
 /** Do what the finished press means. The drag stays on screen until the server has answered. */
 async function finish(drag) {
   const { x0, y0, x1, y1, moved } = drag;
   const middle = [(x0 + x1) / 2, (y0 + y1) / 2];
+  if (!moved && drag.kind !== "crop") pickDoubt(x0, y0);
   if (drag.kind === "box" || (drag.adding && !moved)) {
     const own = state.ownSize ? Number($("own-size").value) || undefined : undefined;
-    if (!moved) await addBead(x0, y0, own, own);
-    else await addBead(...middle, Math.max(2, Math.abs(x1 - x0)), Math.max(2, Math.abs(y1 - y0)));
+    if (!moved) await addParticle(x0, y0, own, own);
+    else await addParticle(...middle, Math.max(2, Math.abs(x1 - x0)), Math.max(2, Math.abs(y1 - y0)));
   } else if (drag.kind === "crop") {
     const side = moved ? Math.abs(x1 - x0) : state.cropSide;
     const [x, y] = moved ? [Math.min(x0, x1), Math.min(y0, y1)] : [x0 - side / 2, y0 - side / 2];
@@ -125,12 +127,12 @@ async function finish(drag) {
         .map(([id]) => id),
     );
   } else {
-    const bead = beadAt(x0, y0)?.[0];
-    if (drag.shift && bead !== undefined) {
+    const particle = particleAt(x0, y0)?.[0];
+    if (drag.shift && particle !== undefined) {
       const picked = new Set(state.selected);
-      if (!picked.delete(bead)) picked.add(bead);
+      if (!picked.delete(particle)) picked.add(particle);
       state.selected = picked;
-    } else if (!drag.shift) state.selected = new Set(bead === undefined ? [] : [bead]);
+    } else if (!drag.shift) state.selected = new Set(particle === undefined ? [] : [particle]);
   }
 }
 
@@ -142,7 +144,7 @@ export function cancelDrag() {
 canvas.addEventListener("pointerdown", (event) => {
   // A finished drag stays on screen until it is saved, but must not hold up the next click.
   if (state.drag && !state.drag.done) return;
-  document.activeElement?.blur(); // so that a key such as Delete acts on the beads
+  document.activeElement?.blur(); // so that a key such as Delete acts on the particles
   state.drag = start(event);
   if (state.drag) canvas.setPointerCapture(event.pointerId);
   changed();

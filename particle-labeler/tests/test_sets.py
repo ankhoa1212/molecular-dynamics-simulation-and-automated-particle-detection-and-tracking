@@ -21,6 +21,19 @@ def test_the_config_file_in_the_repo_is_valid():
     assert {"verified-100", "verified-80-lower", "verified-80-top-middle"} <= set(specs)
 
 
+def test_a_verified_set_can_say_which_frames_to_check(data):
+    path = data / "tool" / "label_sets.yaml"
+    settings = yaml.safe_load(path.read_text())
+    for step in (0, "ten"):
+        settings["verified"][0]["check_every"] = step
+        path.write_text(yaml.safe_dump(settings))
+        with pytest.raises(SetError, match="check_every"):
+            Registry(path)
+    settings["verified"][0]["check_every"] = 2
+    path.write_text(yaml.safe_dump(settings))
+    assert Session(Registry(path).specs["verified"]).overview()["check_every"] == 2
+
+
 def test_missing_files_make_a_set_unavailable_and_leave_the_others(data, registry):
     (data / "verified" / "truth.csv").unlink()
     assert "truth.csv was not found" in problem_with(registry.specs["verified"])

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import secrets
 import threading
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from itertools import count
 
 import numpy as np
 
 from particle_labeler import labels as edits
 from particle_labeler.crops import Crops
+from particle_labeler.doubt import Doubt, doubts, faint
 from particle_labeler.errors import ActionError, ConflictError, FrameError
 from particle_labeler.labels import Change, Frame, Label
 from particle_labeler.sets import OpenSet, SetSpec, open_set
@@ -53,6 +56,12 @@ def listed(names: list[str]) -> str:
     return ", ".join(names[:3]) + more
 
 
+def check_every(frames: int) -> int:
+    """The step that picks at most 30 of so many frames, as a round number."""
+    steps = (digit * 10**zeros for zeros in count() for digit in (1, 2, 5))
+    return next(step for step in steps if frames <= 30 * step)
+
+
 def _fingerprint(pixels: np.ndarray) -> str:
     """Tells pictures apart by their pixels, so a copy saved again without loss is the same."""
     digest = hashlib.sha256(f"{pixels.shape} {pixels.dtype.name}".encode())
@@ -70,6 +79,8 @@ class Session:
         self.crops = Crops(self.set.frames.crops_dir(spec.corrections / "crops"))
         self.lock = threading.RLock()
         self._pictures: dict[int, str] = {}  # fingerprints of the frames read so far
+        # For the same frames, the fingerprint of their source labels and which of those are faint.
+        self._faint: dict[int, tuple[str | None, frozenset[int]]] = {}
         self._shown: dict[int, tuple] = {}  # state of the label files when a frame was last shown
         self._done: list[tuple[int, Change]] = []
         self._undone: list[tuple[int, Change]] = []
@@ -88,7 +99,8 @@ class Session:
     def _changed_outside(self, index: int, loaded: Loaded) -> bool:
         """Whether the label files of a frame just loaded differ from what was last shown.
 
-        Label numbers may then mean other beads, so its undo steps go and pages must load it again.
+        Label numbers may then mean other particles, so its undo steps go and pages must load it
+        again.
         """
         now = (loaded.fingerprint, self.store.seen(self.set.frames.name(index)))
         changed = self._shown.get(index, now) != now
@@ -151,7 +163,7 @@ class Session:
             )
         elif saved.picture and saved.picture != self._picture(index):
             reasons.append(
-                f"{name} was corrected on a different picture, so its beads may be in the wrong "
+                f"{name} was corrected on a different picture, so its particles may be in the wrong "
                 "places here."
             )
         return Outdated(reasons, can_keep=same_size) if reasons else None
@@ -185,25 +197,50 @@ class Session:
         if kind == "add":
             x, y, w, h = (action.get(name) for name in "xywh")
             change = edits.add(frame, x, y, w, h)
-            # A second click on the same bead selects it instead of labelling it twice.
-            there = edits.nearest(frame, x, y, self.spec.same_bead)
+            # A second click on the same particle selects it instead of labelling it twice.
+            there = edits.nearest(frame, x, y, self.spec.same_particle)
             return (Change(), [there]) if there is not None else (change, list(change.labels))
         if kind == "judge":
-            point = self._point(index, action.get("point"))
+            doubt = self._doubt(index, loaded, action.get("doubt"), action.get("id"))
             judgement = action.get("judgement")
-            at, near = (point.x, point.y), self.spec.same_bead
-            return edits.judge(frame, point.key, at, judgement, loaded.source, near), []
+            at, near = (doubt.x, doubt.y), self.spec.same_particle
+            return edits.judge(frame, doubt.key, at, judgement, loaded.source, near), []
         if kind not in EDITS:
             raise ActionError("Unknown edit.")
         edit, names = EDITS[kind]
         change = edit(frame, *(action.get(name) for name in names))
         return change, [key for key, (_, after) in change.labels.items() if after is not None]
 
-    def _point(self, index: int, key):
-        for point in self.set.points:
-            if point.index == index and point.key == key:
-                return point
-        raise ActionError("That point is not in the list.")
+    def _doubts(self, index: int, loaded: Loaded) -> list[Doubt] | None:
+        """The doubtful particles of a frame, or ``None`` if there is nothing to check them with."""
+        if not loaded.source and not loaded.frame.judgements:
+            return None
+        if self._faint.get(index, ("",))[0] != loaded.fingerprint:
+            try:
+                self.read_pixels(index)
+            except FrameError:
+                return None  # the page says so itself when it asks for the picture
+        fingerprint, ids = self._faint[index]
+        if fingerprint != loaded.fingerprint:  # the label file changed while the picture was read
+            ids = frozenset()
+        return doubts(loaded.frame, loaded.source, ids, self.spec.same_particle)
+
+    def _doubt(self, index: int, loaded: Loaded, key, label) -> Doubt:
+        """The doubtful particle that ``key`` names, or else any particle by its ``label`` number."""
+        found = self._doubts(index, loaded) or []
+        particle = loaded.frame.labels.get(label) if isinstance(label, int) else None
+        for doubt in found:
+            if doubt.key == key:
+                return doubt
+            if (
+                particle
+                and math.dist((particle.x, particle.y), (doubt.x, doubt.y))
+                <= self.spec.same_particle
+            ):
+                return doubt  # it was judged before, and moved a little since
+        if particle is None:
+            raise ActionError("That particle is no longer in this frame.")
+        return Doubt(particle.x, particle.y)
 
     def undo(self, version) -> int | None:
         """Take back the last edit in this set. Returns its frame, or ``None``."""
@@ -264,19 +301,19 @@ class Session:
                 "labels": [],
                 "reviewed": False,
                 "edited": False,
-                "judgements": {},
+                "doubtful": None,
                 "error": None,
                 "choices": [],
             }
             if error:
                 answer.update(error=str(error), choices=getattr(error, "choices", []))
                 return answer
-            frame = loaded.frame
+            frame, found = loaded.frame, self._doubts(index, loaded)
             answer.update(
                 labels=[[key, b.x, b.y, b.w, b.h] for key, b in frame.labels.items()],
                 reviewed=frame.reviewed,
                 edited=loaded.is_edited(),
-                judgements=frame.judgements,
+                doubtful=found and [{"key": doubt.key, **asdict(doubt)} for doubt in found],
             )
             return answer
 
@@ -304,12 +341,10 @@ class Session:
         notes, unmatched = [], self.unmatched()
         if unmatched:
             notes.append(f"Corrected, but not in this set on this PC: {listed(unmatched)}.")
-        if self.spec.points and not self.spec.points.is_file():
-            notes.append(f"The list of doubtful beads is missing: {self.spec.points}")
         return notes
 
     def overview(self) -> dict:
-        """The set's frames, their progress, and its list of points."""
+        """The set's frames, their progress, and how many of them to check."""
         with self.lock:
             frames, summaries = [], {}
             for index in range(len(self.set.frames)):
@@ -324,26 +359,13 @@ class Session:
                         state.update(reviewed=summary["reviewed"], edited=summary["edited"])
                         summaries[index] = summary
                 frames.append(state)
-            judged = {index: summary["judgements"] for index, summary in summaries.items()}
-            points = [
-                {
-                    "frame": point.index,
-                    "x": point.x,
-                    "y": point.y,
-                    "kind": point.kind,
-                    "key": point.key,
-                    "judgement": judged.get(point.index, {}).get(point.key),
-                }
-                for point in self.set.points
-            ]
             return {
                 "id": self.spec.id,
                 "box_size": self.spec.box_size,
-                "same_bead": self.spec.same_bead,
                 "corrections": str(self.spec.corrections),
                 "version": self.version,
                 "frames": frames,
-                "points": points,
+                "check_every": self.spec.check_every or check_every(len(frames)),
                 "other_pictures": self._made_elsewhere(summaries),
                 "notes": self._notes(),
             }
@@ -352,6 +374,11 @@ class Session:
         """Frame ``index`` as stored in its file."""
         pixels = self.set.frames.read(self._index(index))
         self._pictures[index] = _fingerprint(pixels)
+        try:
+            _, source, fingerprint = self._source(index)
+        except FrameError:
+            return pixels  # the labels can't be read, and the frame says so when it is opened
+        self._faint[index] = (fingerprint, faint(pixels, source, self.spec.box_size))
         return pixels
 
     def save_crop(self, index: int, version, x, y, side) -> str:

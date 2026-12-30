@@ -1,6 +1,6 @@
 """One frame's labels, and edits that can be undone.
 
-A label is a bead's centre in image pixels with an optional size. A label without a size takes
+A label is a particle's centre in image pixels with an optional size. A label without a size takes
 its set's default when it is exported.
 """
 
@@ -12,12 +12,13 @@ from dataclasses import dataclass, field, replace
 from particle_labeler.errors import ActionError
 
 MIN_SIZE_PX = 2.0
+# As written in the saved corrections. The page says "particle" for "bead".
 JUDGEMENTS = ("bead", "not a bead", "unsure")
 
 
 @dataclass(frozen=True)
 class Label:
-    """A bead: centre and, if one was set, width and height, all in image pixels."""
+    """A particle: centre and, if one was set, width and height, all in image pixels."""
 
     x: float
     y: float
@@ -33,7 +34,7 @@ class Frame:
     labels: dict[int, Label] = field(default_factory=dict)
     next_id: int = 0
     reviewed: bool = False  # the page calls this "done"
-    judgements: dict[str, str] = field(default_factory=dict)  # point key -> judgement
+    judgements: dict[str, str] = field(default_factory=dict)  # position -> judgement
 
     @classmethod
     def from_source(cls, size: tuple[int, int], labels: list[Label]) -> Frame:
@@ -97,9 +98,9 @@ def _size(value, what: str) -> float:
 
 def _chosen(frame: Frame, ids) -> list[int]:
     if not isinstance(ids, list) or not ids:
-        raise ActionError("No bead is selected.")
+        raise ActionError("No particle is selected.")
     if any(key not in frame.labels for key in ids):
-        raise ActionError("A selected bead is no longer in this frame.")
+        raise ActionError("A selected particle is no longer in this frame.")
     return list(dict.fromkeys(ids))
 
 
@@ -114,7 +115,7 @@ def nearest(frame: Frame, x: float, y: float, within: float) -> int | None:
 
 
 def add(frame: Frame, x, y, w=None, h=None) -> Change:
-    """Add a bead at (x, y), without a size unless one is given."""
+    """Add a particle at (x, y), without a size unless one is given."""
     x, y = number(x, "position"), number(y, "position")
     width, height = frame.size
     if not (0 <= x <= width and 0 <= y <= height):
@@ -127,7 +128,7 @@ def add(frame: Frame, x, y, w=None, h=None) -> Change:
 
 
 def move(frame: Frame, ids, dx, dy) -> Change:
-    """Move beads together. The shift is shortened so that no centre leaves the image."""
+    """Move particles together. The shift is shortened so that no centre leaves the image."""
     chosen = _chosen(frame, ids)
     dx, dy = number(dx, "shift"), number(dy, "shift")
     xs = [frame.labels[key].x for key in chosen]
@@ -147,7 +148,7 @@ def move(frame: Frame, ids, dx, dy) -> Change:
 
 
 def resize(frame: Frame, ids, w, h) -> Change:
-    """Set the size of beads, or with ``None`` go back to the set's default size."""
+    """Set the size of particles, or with ``None`` go back to the set's default size."""
     chosen = _chosen(frame, ids)
     if (w is None) != (h is None):
         raise ActionError("A size needs both a width and a height.")
@@ -162,7 +163,7 @@ def resize(frame: Frame, ids, w, h) -> Change:
 
 
 def reshape(frame: Frame, key, x, y, w, h) -> Change:
-    """Give one bead a new box, as when one of its corners is dragged."""
+    """Give one particle a new box, as when one of its corners is dragged."""
     (key,) = _chosen(frame, [key])
     x, y = number(x, "position"), number(y, "position")
     if not (0 <= x <= frame.size[0] and 0 <= y <= frame.size[1]):
@@ -173,7 +174,7 @@ def reshape(frame: Frame, key, x, y, w, h) -> Change:
 
 
 def delete(frame: Frame, ids) -> Change:
-    """Remove beads."""
+    """Remove particles."""
     return Change(labels={key: (frame.labels[key], None) for key in _chosen(frame, ids)})
 
 
@@ -187,9 +188,9 @@ def review(frame: Frame, reviewed) -> Change:
 def judge(
     frame: Frame, key: str, at: tuple[float, float], judgement, source: list[Label], within: float
 ) -> Change:
-    """Record a judgement on the listed point ``at``.
+    """Record a judgement on the particle at ``at``, which ``key`` names.
 
-    "Not a bead" also removes the label within ``within`` px of it. Changing that to another
+    "Not a particle" also removes the label within ``within`` px of it. Changing that to another
     judgement brings the source's label back.
     """
     if judgement not in JUDGEMENTS:

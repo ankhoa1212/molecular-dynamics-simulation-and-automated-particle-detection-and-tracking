@@ -18,7 +18,7 @@ h1, h2, p, ol, dl, dd { margin: 0; padding: 0; }
 h2 { font-size: 14px; font-weight: 600; }
 ol { list-style: none; }
 
-button, input:not([type="radio"], [type="checkbox"], [type="range"]) {
+button, select, input:not([type="radio"], [type="checkbox"], [type="range"]) {
   font: inherit; color: inherit; background: var(--raised);
   border: 1px solid var(--line); border-radius: 5px; height: 30px; padding: 0 10px;
 }
@@ -81,9 +81,9 @@ nav label { margin-left: 4px; }
 nav #go-to { width: 58px; text-align: center; }
 #previous { margin-right: -2px; }
 #progress { color: var(--soft); }
-#timeline { flex: 1; position: relative; padding-top: 5px; }
+#timeline { flex: 1; position: relative; padding-top: 9px; }
 #timeline input { display: block; width: 100%; height: 18px; margin: 0; cursor: pointer; }
-#marks { position: absolute; top: 0; left: 0; width: 100%; height: 5px; }
+#marks { position: absolute; top: 0; left: 0; width: 100%; height: 9px; }
 #hint { position: absolute; bottom: 30px; transform: translateX(-50%); padding: 4px 9px; white-space: nowrap; pointer-events: none; background: var(--raised); border: 1px solid var(--line); border-radius: 5px; box-shadow: 0 2px 10px #0008; }
 
 #stage { grid-area: stage; position: relative; overflow: hidden; background: #111; }
@@ -105,13 +105,16 @@ aside .slider { justify-content: space-between; gap: 0; }
 aside .slider input { width: 100%; margin: 2px 0 0; }
 aside output { font-variant-numeric: tabular-nums; color: var(--soft); }
 #own-size { width: 62px; }
-#point-controls, #selection-controls { display: grid; gap: 8px; }
+#doubt-controls, #selection-controls { display: grid; gap: 8px; }
 .warn { color: var(--mark); }
 #other-pictures { white-space: nowrap; }
 #notes { margin: 14px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
-.note, #point-text { color: var(--soft); }
+.note, #doubt-text { color: var(--soft); }
+.doubt { color: #ff5ad1; font-weight: 600; }
+aside label.wide { flex-wrap: nowrap; }
+aside select { flex: 1; padding: 0 4px; }
 .row.size input { flex: 1; }
-.row.size + .row button, #point-controls .row button { flex: 1; padding: 0 4px; }
+.row.size + .row button, #doubt-controls .row button { flex: 1; padding: 0 4px; }
 #crops { display: grid; gap: 4px; }
 #crops li { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }
 #crops button { height: 24px; }
@@ -119,7 +122,8 @@ aside output { font-variant-numeric: tabular-nums; color: var(--soft); }
 dialog { width: min(620px, 94vw); max-height: 92vh; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); padding: 20px 24px; }
 dialog::backdrop { background: #000a; }
 dialog h2 { font-size: 16px; margin: 18px 0 6px; }
-dialog h2:first-child { margin-top: 0; }
+dialog h2:first-child { margin-top: 0; outline: none; }
+dialog h2 + p + p { margin-top: 8px; }
 #pictures p { margin: 0 0 10px; }
 #pictures form { justify-content: flex-end; }
 dialog table { border-collapse: collapse; margin-bottom: 8px; }
@@ -133,7 +137,8 @@ dialog form { margin-top: 18px; text-align: right; }
 
 @media (max-width: 1100px) {
   #editor { grid-template-columns: minmax(0, 1fr) 220px; }
-  #progress { display: none; }
   header { gap: 8px; }
+  aside label.wide { flex-wrap: wrap; }
+  aside select { flex: 1 0 100%; }
   #set-name { flex: 0 1 160px; }
 }

@@ -71,7 +71,7 @@ def test_moving_a_group_stops_at_the_edge_and_keeps_its_shape(training):
     assert now[0][0] == pytest.approx(0) and now[1][0] == pytest.approx(50, abs=0.01)
 
 
-def test_a_bead_already_outside_the_image_does_not_jump_when_moved(training, labels_dir):
+def test_a_particle_already_outside_the_image_does_not_jump_when_moved(training, labels_dir):
     (labels_dir / "frame_00000.txt").write_text("0 -0.01 0.5 0.125 0.18\n")
     do(training, 0, "move", ids=[0], dx=0, dy=10)
     assert positions(training, 0)[0] == pytest.approx((-3.2, 120))

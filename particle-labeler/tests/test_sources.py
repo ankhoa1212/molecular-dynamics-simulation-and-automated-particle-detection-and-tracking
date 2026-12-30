@@ -14,9 +14,9 @@ def csv_labels(tmp_path, text, frames=3, size=(320, 220)):
 
 
 def test_box_partly_outside_the_image_keeps_its_exact_place():
-    (bead,) = parse_yolo(b"0 0.073531 0.003640 0.012500 0.018182\n", "a.txt", SIZE)
-    assert (bead.x, bead.y) == pytest.approx((235.2992, 8.008))
-    assert (bead.w, bead.h) == pytest.approx((40, 40), abs=0.001)
+    (particle,) = parse_yolo(b"0 0.073531 0.003640 0.012500 0.018182\n", "a.txt", SIZE)
+    assert (particle.x, particle.y) == pytest.approx((235.2992, 8.008))
+    assert (particle.w, particle.h) == pytest.approx((40, 40), abs=0.001)
 
 
 @pytest.mark.parametrize(
@@ -44,14 +44,14 @@ def test_empty_and_missing_label_files_are_told_apart(tmp_path):
 
 def test_centres_have_no_size_and_boxes_keep_their_own(tmp_path):
     centres = csv_labels(tmp_path, "frame,x,y\n1,30.5,40.25\n")
-    (bead,), _ = centres.load(1, "", (0, 0))
-    assert (bead.x, bead.y, bead.w, bead.h) == (30.5, 40.25, None, None)
+    (particle,), _ = centres.load(1, "", (0, 0))
+    assert (particle.x, particle.y, particle.w, particle.h) == (30.5, 40.25, None, None)
     assert centres.load(0, "", (0, 0))[0] == []
 
     header = "frame,center_x,center_y,box_x,box_y,box_w,box_h\n"
     boxes = csv_labels(tmp_path, header + "0,151.0,62.0,89,0,124,124\n")
-    (bead,), _ = boxes.load(0, "", (0, 0))
-    assert (bead.x, bead.y, bead.w, bead.h) == (151, 62, 124, 124)
+    (particle,), _ = boxes.load(0, "", (0, 0))
+    assert (particle.x, particle.y, particle.w, particle.h) == (151, 62, 124, 124)
 
 
 def test_changing_one_frame_of_a_csv_leaves_other_fingerprints_alone(tmp_path):

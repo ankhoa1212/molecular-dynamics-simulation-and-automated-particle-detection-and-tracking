@@ -4,7 +4,8 @@
 export const state = {
   sets: [],
   unused: [], // folders with corrections that belong to none of the sets
-  set: null, // the open set, with its frames and points
+  set: null, // the open set, with its frames
+  every: 1, // which frames are to be checked: 10 means every 10th
   index: -1,
   frame: null, // labels, version, error and crops of the frame on screen
   image: null, // its pixels
@@ -20,7 +21,7 @@ export const state = {
   cropSide: 64,
   selected: new Set(),
   drag: null, // what the mouse is doing now
-  point: null, // position in the list of points, while stepping through it
+  doubt: null, // the key of the doubtful particle that is being judged
   view: { scale: 1, x: 0, y: 0 },
   contrast: null, // the user's own { low, high }, kept while the original is shown
   changed: false, // whether that contrast is on; if not, the original is shown
@@ -101,6 +102,9 @@ export function editable() {
   const { frame, image, opening, loading, offline, unsure } = state;
   return Boolean(frame && !frame.error && image && !opening && !loading && !offline && !unsure);
 }
+
+/** Whether a frame is one of those to check. */
+export const toCheck = (index) => index % state.every === 0;
 
 /** The width and height a label is drawn with. */
 export function sizeOf([, , , w, h]) {

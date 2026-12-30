@@ -7,14 +7,13 @@ import glob
 import hashlib
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 from particle_labeler.errors import SetError
 from particle_labeler.frames import VIDEO_SUFFIXES, FolderFrames, VideoFrames
-from particle_labeler.points import Point, read_points
 from particle_labeler.sources import CsvLabels, NoLabels, YoloLabels
 
 DATASET_SUFFIX = "_dataset"
@@ -33,7 +32,7 @@ class SetSpec:
     video: str | None = None
     images: Path | None = None
     labels: str | None = None
-    points: Path | None = None
+    check_every: int | None = None  # which frames to check; worked out from their number if None
     video_name: str | None = None  # names the exported dataset folder
     testing_only: bool = False  # a human-verified video, whichever labels this set pairs it with
 
@@ -43,8 +42,8 @@ class SetSpec:
         return Path(self.video).parent if self.video else self.images
 
     @property
-    def same_bead(self) -> float:
-        """Two positions this close, in pixels, mean the same bead."""
+    def same_particle(self) -> float:
+        """Two positions this close, in pixels, mean the same particle."""
         return self.box_size / 4
 
 
@@ -55,7 +54,6 @@ class OpenSet:
     spec: SetSpec
     frames: VideoFrames | FolderFrames
     labels: YoloLabels | CsvLabels | NoLabels
-    points: list[Point] = field(default_factory=list)
 
 
 def _matches(pattern: str) -> list[Path]:
@@ -87,9 +85,7 @@ def open_set(spec: SetSpec) -> OpenSet:
         labels = CsvLabels(path, len(frames), frames.size(0), margin=spec.box_size)
     else:
         labels = YoloLabels(Path(spec.labels))
-    has_points = spec.points is not None and spec.points.is_file()
-    points = read_points(spec.points, len(frames)) if has_points else []
-    return OpenSet(spec, frames, labels, points)
+    return OpenSet(spec, frames, labels)
 
 
 def problem_with(spec: SetSpec) -> str | None:
@@ -167,7 +163,9 @@ class Registry:
     def _verified(self, entry: dict) -> SetSpec:
         if _slug(entry["id"]) != entry["id"]:
             raise SetError(f"The id {entry['id']!r} may use only letters, digits and dashes.")
-        points = entry.get("points")
+        step = entry.get("check_every")
+        if step is not None and (not isinstance(step, int) or step < 1):
+            raise SetError(f"{entry['id']}: check_every must be a whole number above 0.")
         return SetSpec(
             id=entry["id"],
             name=entry["name"],
@@ -176,7 +174,7 @@ class Registry:
             corrections=self._corrections / entry["id"],
             video=str(self._path(entry["video"])),
             labels=str(self._path(entry["labels"])),
-            points=self._path(points) if points else None,
+            check_every=step,
             testing_only=True,
         )
 

@@ -14,7 +14,7 @@ from particle_labeler.crops import as_8_bit
 from particle_labeler.errors import LabelerError, FrameError
 from particle_labeler.frames import FolderFrames
 from particle_labeler.labels import Frame, nearest
-from particle_labeler.points import place
+from particle_labeler.doubt import place
 from particle_labeler.session import Loaded, Session, listed
 from particle_labeler.sets import DATASET_SUFFIX, SetSpec
 from particle_labeler.sources import BOX_COLUMNS, CENTRE_COLUMNS
@@ -112,7 +112,7 @@ def _frames(session: Session, counts: Counts):
             loaded = session.load(index)
         except FrameError as exc:
             raise ExportError(f"Stopped at {session.spec.name}, {name}: {exc}") from exc
-        # Without a finished source, a frame's missing beads would teach a detector to miss them.
+        # Without a finished source, a frame's missing particles would teach a detector to miss them.
         # A frame of a labelled set that has no label file is in the same position.
         if not loaded.frame.reviewed and loaded.fingerprint is None:
             counts.left_out += 1
@@ -173,14 +173,14 @@ def _number(value: float) -> str:
 
 
 def _write_csv(session: Session, out: Path) -> Counts:
-    """One CSV with the source file's columns. Doubtful beads are marked "unsure"."""
+    """One CSV with the source file's columns. Doubtful particles are marked "unsure"."""
     counts = Counts()
     spec = session.spec
     boxes = getattr(session.set.labels, "has_boxes", True)
     # Frames of an image folder are found by name, because adding an image shifts the numbers.
     named = isinstance(session.set.frames, FolderFrames)
     columns = list(BOX_COLUMNS if boxes else CENTRE_COLUMNS)
-    columns += ["image"] * named + ["judgement"] * (spec.points is not None)
+    columns += ["image"] * named + ["judgement"]
     with open(out / f"{spec.id}.csv", "w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(columns)
@@ -192,15 +192,15 @@ def _write_csv(session: Session, out: Path) -> Counts:
                     w, h = b.w or spec.box_size, b.h or spec.box_size
                     row += [_number(v) for v in (b.x - w / 2, b.y - h / 2, w, h)]
                 row += [name] * named
-                row += ["unsure" if key in unsure else ""] * (spec.points is not None)
+                row.append("unsure" if key in unsure else "")
                 writer.writerow(row)
     return counts
 
 
 def _unsure(session: Session, loaded: Loaded) -> set[int]:
-    """The labels that were judged "unsure", found even if the list of points is missing here."""
+    """The labels that were judged "unsure"."""
     found = set()
-    for point, judgement in loaded.frame.judgements.items():
+    for particle, judgement in loaded.frame.judgements.items():
         if judgement == "unsure":
-            found.add(nearest(loaded.frame, *place(point), session.spec.same_bead))
+            found.add(nearest(loaded.frame, *place(particle), session.spec.same_particle))
     return found - {None}

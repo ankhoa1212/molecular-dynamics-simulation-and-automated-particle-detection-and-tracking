@@ -1,7 +1,7 @@
 """Corrected labels, one file per edited frame, away from the source labels.
 
 A file has two lines of JSON: a short summary, then the labels. Listing a set reads only the
-summaries. Positions are image pixels at full precision, so saving never moves a bead.
+summaries. Positions are image pixels at full precision, so saving never moves a particle.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from pathlib import Path
 from particle_labeler.errors import ActionError, ConflictError, FrameError
 from particle_labeler.files import atomic_write
 from particle_labeler.labels import JUDGEMENTS, Frame, Label, number
-from particle_labeler.points import place
+from particle_labeler.doubt import place
 
 FORMAT = 1
 

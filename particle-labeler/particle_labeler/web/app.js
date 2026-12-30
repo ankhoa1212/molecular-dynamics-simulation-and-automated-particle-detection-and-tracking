@@ -1,9 +1,9 @@
 // Start-up, the panels around the picture, and the keyboard.
 
 import { $, changed, editable, notify, onChange, request, state } from "./core.js";
-import { act, crop, goTo, goToNumber, heading, leave, nextUnreviewed, openSet, resolve, step } from "./frames.js";
+import { act, crop, goTo, goToNext, goToNumber, heading, leave, openSet, resolve } from "./frames.js";
 import { cancelDrag } from "./edit.js";
-import { followUndo, judge, stepPoint } from "./points.js";
+import { followUndo, judge, stepDoubt, unjudged } from "./doubts.js";
 import { fit, showContrast, zoom } from "./view.js";
 import "./crops.js";
 import "./timeline.js";
@@ -127,7 +127,7 @@ const tidy = (value) => String(Math.round(value * 100) / 100);
 function renderSelection() {
   const labels = state.frame?.labels.filter(([id]) => state.selected.has(id)) ?? [];
   $("selection-title").textContent = labels.length
-    ? `${labels.length.toLocaleString("en")} bead${labels.length > 1 ? "s" : ""} selected`
+    ? `${labels.length.toLocaleString("en")} particle${labels.length > 1 ? "s" : ""} selected`
     : "Nothing selected";
   $("selection-controls").hidden = !labels.length;
   for (const [field, at] of [[$("selected-w"), 3], [$("selected-h"), 4]]) {
@@ -178,7 +178,7 @@ onChange(() => {
   for (const button of document.querySelectorAll("[data-show]")) {
     button.setAttribute("aria-pressed", state.show === button.dataset.show);
   }
-  $("bead-panel").hidden = $("selection-panel").hidden = state.tool === "crop";
+  $("particle-panel").hidden = $("selection-panel").hidden = state.tool === "crop";
   $("default-size").textContent = state.set.box_size;
   $("size-default").checked = !state.ownSize;
   $("size-own").checked = state.ownSize;
@@ -192,11 +192,12 @@ onChange(() => {
   $("previous").disabled = heading() <= 0;
   $("next").disabled = heading() >= state.set.frames.length - 1;
   for (const id of ["selected-w", "selected-h", "selected-default", "selected-delete"]) $(id).disabled = !can;
+  $("selected-unsure").disabled = !can || state.selected.size !== 1;
 
   $("frame-name").textContent = frame?.name ?? "";
   fill($("go-to"), frame?.name.match(/\d+$/)?.[0].replace(/^0+(?=\d)/, "") ?? "");
   const count = frame?.labels.length ?? 0;
-  $("count").textContent = frame && !frame.error ? `${count.toLocaleString("en")} bead${count === 1 ? "" : "s"}` : "";
+  $("count").textContent = frame && !frame.error ? `${count.toLocaleString("en")} particle${count === 1 ? "" : "s"}` : "";
   $("pointer").textContent = pointerText();
   $("zoom").textContent = `${Math.round(state.view.scale * 100)}%`;
 
@@ -239,7 +240,7 @@ function setOwnSize(own) {
   changed();
 }
 
-const undoStep = (kind) => (state.tool === "crop" ? stepCrop(kind) : followUndo(() => step(kind)));
+const undoStep = (kind) => (state.tool === "crop" ? stepCrop(kind) : followUndo(kind));
 
 async function stepCrop(kind) {
   const answer = await crop(`/${kind}`, {});
@@ -255,10 +256,16 @@ function resizeSelected() {
   // With mixed sizes one field is still empty after the first is typed: use it for both.
   const [w, h] = [values[0] || values[1], values[1] || values[0]];
   if (w >= 2 && h >= 2) act({ type: "resize", ids: [...state.selected], w, h });
-  else notify("A bead must be at least 2 px wide and high.");
+  else notify("A particle must be at least 2 px wide and high.");
 }
 
-const toggleReviewed = () => act({ type: "review", reviewed: !state.frame?.reviewed });
+async function toggleReviewed() {
+  const answer = await act({ type: "review", reviewed: !state.frame?.reviewed });
+  const left = unjudged(answer?.doubtful).length;
+  if (answer?.reviewed && left) {
+    notify(`Marked as done, but ${left} doubtful particle${left > 1 ? "s are" : " is"} not checked yet.`);
+  }
+}
 
 const click = (id, action) => $(id).addEventListener("click", action);
 click("back", () => (location.hash = ""));
@@ -270,11 +277,12 @@ click("undo", () => undoStep("undo"));
 click("redo", () => undoStep("redo"));
 click("previous", () => goTo(heading() - 1));
 click("next", () => goTo(heading() + 1));
-click("next-unreviewed", nextUnreviewed);
+click("next-to-do", goToNext);
 click("reviewed", toggleReviewed);
 click("keep", () => resolve(true));
 click("restart", () => resolve(false));
 click("selected-delete", deleteSelected);
+click("selected-unsure", () => judge("unsure"));
 click("selected-default", () => act({ type: "resize", ids: [...state.selected], w: null, h: null }));
 click("size-default", () => setOwnSize(false));
 click("size-own", () => setOwnSize(true));
@@ -300,7 +308,7 @@ for (const name of ["low", "high"]) {
 const KEYS = {
   ArrowLeft: () => goTo(heading() - 1),
   ArrowRight: () => goTo(heading() + 1),
-  n: nextUnreviewed,
+  n: goToNext,
   m: toggleReviewed,
   e: () => useTool(state.tool === "add" ? "select" : "add"),
   c: () => useTool(state.tool === "crop" ? "add" : "crop"),
@@ -315,13 +323,13 @@ const KEYS = {
   Backspace: deleteSelected,
   Escape: () => {
     cancelDrag();
-    state.selected = new Set();
+    Object.assign(state, { selected: new Set(), doubt: null });
   },
   1: () => judge("bead"),
   2: () => judge("not a bead"),
   3: () => judge("unsure"),
-  "[": () => state.point !== null && stepPoint(-1),
-  "]": () => state.point !== null && stepPoint(1),
+  "[": () => stepDoubt(-1),
+  "]": () => stepDoubt(1),
   "?": () => $("help").showModal(),
 };
 
@@ -339,7 +347,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.ctrlKey || event.metaKey || event.altKey || !KEYS[key]) return undefined;
   event.preventDefault();
-  // Holding one of these down must not judge the next points or switch back and forth.
+  // Holding one of these down must not judge the next particles or switch back and forth.
   if (event.repeat && "123mecfyo".includes(key)) return undefined;
   KEYS[key]();
   return changed();

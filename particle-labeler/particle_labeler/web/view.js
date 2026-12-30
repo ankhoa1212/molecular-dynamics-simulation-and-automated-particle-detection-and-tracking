@@ -5,9 +5,9 @@ import { $, changed, editable, onChange, sizeOf, state } from "./core.js";
 const canvas = $("canvas");
 const context = canvas.getContext("2d", { alpha: false });
 const picture = document.createElement("canvas"); // the whole frame in screen greys
-const BEAD = "#35c8ff";
+const PARTICLE = "#35c8ff";
 const PICKED = "#ffd23f";
-const POINT = "#ff5ad1";
+const DOUBT = "#ff5ad1";
 export const HANDLE = 8; // side of a resize handle, in screen pixels
 
 let ratio = 1;
@@ -112,7 +112,7 @@ function paint() {
   changed();
 }
 
-function drawBeads(labels, colour) {
+function drawParticles(labels, colour) {
   const { scale } = state.view;
   const boxes = state.show === "boxes" || state.show === "both";
   const dots = state.show === "dots" || state.show === "both";
@@ -155,7 +155,7 @@ function outline(x0, y0, x1, y1, colour, dashed = false) {
   context.setLineDash([]);
 }
 
-/** The labels as they should look now, with a bead that is being dragged at its new place. */
+/** The labels as they should look now, with a particle that is being dragged at its new place. */
 function currentLabels() {
   const { drag, frame } = state;
   if (drag?.kind === "move") {
@@ -188,6 +188,28 @@ export function handles() {
   });
 }
 
+/** Whether a doubtful particle has a ring: always the current one, and the ones still to judge. */
+export function hasRing({ key, judgement }) {
+  if (key === state.doubt) return true;
+  return state.show !== "none" && (!judgement || judgement === "unsure");
+}
+
+/** How far a doubtful particle's ring is from its centre, in screen pixels. */
+export const ringSize = () => Math.max(11, state.set.box_size * 0.85 * state.view.scale);
+
+function drawDoubts() {
+  for (const doubt of (state.frame.doubtful ?? []).filter(hasRing)) {
+    const [x, y] = toScreen(doubt.x, doubt.y);
+    context.beginPath();
+    context.arc(x, y, ringSize(), 0, Math.PI * 2);
+    context.strokeStyle = DOUBT;
+    context.lineWidth = doubt.key === state.doubt ? 3 : 1.5;
+    context.setLineDash(doubt.judgement === "unsure" && doubt.key !== state.doubt ? [3, 4] : []);
+    context.stroke();
+  }
+  context.setLineDash([]);
+}
+
 function draw() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -204,8 +226,8 @@ function draw() {
 
   const labels = currentLabels();
   if (state.show !== "none") {
-    drawBeads(labels.filter(([id]) => !state.selected.has(id)), BEAD);
-    drawBeads(labels.filter(([id]) => state.selected.has(id)), PICKED);
+    drawParticles(labels.filter(([id]) => !state.selected.has(id)), PARTICLE);
+    drawParticles(labels.filter(([id]) => state.selected.has(id)), PICKED);
   }
   for (const { x, y } of handles()) {
     context.fillStyle = PICKED;
@@ -216,17 +238,9 @@ function draw() {
       outline(crop.x, crop.y, crop.x + crop.w, crop.y + crop.h, PICKED);
     }
   }
-  const point = state.point === null ? null : state.set.points[state.point];
-  if (point && point.frame === state.index) {
-    const [x, y] = toScreen(point.x, point.y);
-    context.beginPath();
-    context.arc(x, y, Math.max(14, state.set.box_size * 0.85 * view.scale), 0, Math.PI * 2);
-    context.strokeStyle = POINT;
-    context.lineWidth = 2;
-    context.stroke();
-  }
+  drawDoubts();
   const { drag } = state;
-  if (drag?.kind === "box") outline(drag.x0, drag.y0, drag.x1, drag.y1, BEAD);
+  if (drag?.kind === "box") outline(drag.x0, drag.y0, drag.x1, drag.y1, PARTICLE);
   if (drag?.kind === "crop") outline(drag.x0, drag.y0, drag.x1, drag.y1, PICKED);
   if (drag?.kind === "rectangle") outline(drag.x0, drag.y0, drag.x1, drag.y1, "#fff", true);
 }

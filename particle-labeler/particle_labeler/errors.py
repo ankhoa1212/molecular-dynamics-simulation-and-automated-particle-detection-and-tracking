@@ -14,7 +14,7 @@ class FrameError(LabelerError):
 
 
 class ActionError(LabelerError):
-    """An edit that makes no sense for the frame, such as moving a bead that isn't there."""
+    """An edit that makes no sense for the frame, such as moving a particle that isn't there."""
 
 
 class ConflictError(LabelerError):

@@ -62,7 +62,7 @@ def parse_yolo(data: bytes, what: str, size: tuple[int, int]) -> list[Label]:
 
 
 class CsvLabels:
-    """One CSV for a whole video: bead centres (``frame,x,y``) or hand-drawn boxes."""
+    """One CSV for a whole video: particle centres (``frame,x,y``) or hand-drawn boxes."""
 
     def __init__(self, path: Path, frame_count: int, size: tuple[int, int], margin: float):
         self.path = path

@@ -26,7 +26,7 @@ def screenshot(page):
 
 
 @pytest.mark.parametrize("zoom", ["fit", 1, 4])
-def test_dots_stay_on_their_beads_at_every_zoom(page, zoom):
+def test_dots_stay_on_their_particles_at_every_zoom(page, zoom):
     page.key("y")
     page.tab.click("[data-show=dots]")
     if zoom != "fit":
@@ -55,7 +55,7 @@ def test_the_picture_shows_the_frames_own_pixels(page, labels_dir):
         assert (shown[round(sy), round(sx)].min() > 200) == bright
 
 
-def test_y_cycles_through_the_ways_to_show_beads(page):
+def test_y_cycles_through_the_ways_to_show_particles(page):
     seen = []
     for _ in range(4):
         page.key("y")
@@ -168,6 +168,27 @@ def test_next_to_do_skips_finished_frames_and_says_when_done(page, training):
     assert page.text("#notice") == "Every frame is done."
 
 
+def test_only_the_frames_to_check_count_and_are_visited(page, training):
+    assert page.tab.locator("#every option").all_inner_texts() == ["Every frame", "Every 2nd frame"]
+    page.tab.select_option("#every", "2")
+    page.settle()
+    assert page.text("#progress") == "0 of 2 done"
+    page.key("n")
+    assert page.state("index") == 2
+    page.key("m")
+    page.key("ArrowRight")
+    page.key("m")  # done, but not one of those to check
+    assert page.text("#progress") == "1 of 2 done"
+    page.key("n")
+    assert page.state("index") == 0
+    page.key("m")
+    page.key("n")
+    assert page.text("#notice") == "Every frame to check is done."
+    page.tab.reload()  # the choice is remembered
+    page.settle()
+    assert page.text("#progress") == "2 of 2 done" and page.tab.input_value("#every") == "2"
+
+
 def test_a_damaged_frame_shows_why_and_takes_no_edits(page, labels_dir):
     (labels_dir / "frame_00005.txt").write_text("0 broken\n")
     (labels_dir.parent / "images" / "frame_00010.png").write_bytes(b"not a png")
@@ -207,7 +228,7 @@ def test_the_start_page_lists_sets_and_says_why_one_is_missing(new_page, data):
 
 def test_the_help_states_the_labelling_rule(page):
     page.tab.keyboard.press("?")
-    assert "round, bright centre" in page.text("#help")
+    assert "its own round shape" in page.text("#help")
 
 
 @pytest.mark.parametrize("size", [(1280, 640), (1920, 1080)])
@@ -276,6 +297,32 @@ def test_the_timeline_marks_done_edited_and_damaged_frames(page, training, label
     assert page.text("#hint") == "frame_00005, Edited"
 
 
+def test_help_opens_at_its_top(page):
+    page.tab.set_viewport_size({"width": 900, "height": 520})
+    page.key("?")
+    assert page.tab.evaluate("document.getElementById('help').scrollTop") == 0
+
+
+def test_the_timeline_lifts_out_the_frames_to_check(page, training):
+    do(training, 1, "delete", ids=[0])
+    do(training, 2, "review", reviewed=True)
+    page.tab.reload()
+    page.settle()
+    page.tab.select_option("#every", "2")
+    page.settle()
+    shown = screenshot(page)
+    strip = page.tab.locator("#marks").bounding_box()
+    rows = round(strip["y"]) + 1, round(strip["y"] + strip["height"]) - 2
+    upper, lower = (
+        [shown[y, round(on_slider(page, i)[0])].tolist() for i in range(4)] for y in rows
+    )
+    white, yellow, green = [236, 236, 234], [255, 210, 63], [125, 220, 154]
+    assert upper[0] == lower[0] == white and upper[2] == lower[2] == green
+    assert lower[1] == yellow and yellow != upper[1] == upper[3] == lower[3]
+    page.tab.mouse.move(*on_slider(page, 0))
+    assert page.text("#hint") == "frame_00000, To check"
+
+
 def test_change_video_goes_back_to_the_list(page):
     page.tab.get_by_role("button", name="Change video").click()
     page.tab.get_by_role("button", name="Verified video").click()
@@ -285,7 +332,7 @@ def test_change_video_goes_back_to_the_list(page):
 
 
 def test_frames_open_as_the_picture_that_detectors_are_given(new_page, verified):
-    """A stronger contrast would make a faint smudge look like a bead."""
+    """A stronger contrast would make a faint smudge look like a particle."""
     page = new_page().open("verified/frame_00000")
     page.key("y")
     page.tab.click("[data-show=none]")
