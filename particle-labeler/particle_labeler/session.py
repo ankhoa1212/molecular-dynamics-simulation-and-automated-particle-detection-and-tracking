@@ -12,9 +12,9 @@ from itertools import count
 import numpy as np
 
 from particle_labeler import labels as edits
-from particle_labeler.centre import centred
+from particle_labeler.center import centered
 from particle_labeler.crops import Crops
-from particle_labeler.doubt import Doubt, doubts, faint
+from particle_labeler.doubt import Doubt, doubts, faint, follow
 from particle_labeler.errors import ActionError, ConflictError, FrameError
 from particle_labeler.labels import Change, Frame, Label
 from particle_labeler.sets import OpenSet, SetSpec, open_set
@@ -205,34 +205,39 @@ class Session:
                 return Change(), {"selected": [there]}
             return change, {"selected": list(change.labels)}
         if kind == "judge":
-            doubt = self._doubt(index, loaded, action.get("doubt"), action.get("id"))
-            judgement = action.get("judgement")
+            label, judgement = action.get("id"), action.get("judgement")
+            doubt = self._doubt(index, loaded, action.get("doubt"), label)
             at, near = (doubt.x, doubt.y), self.spec.same_particle
-            return edits.judge(frame, doubt.key, at, judgement, loaded.source, near), {}
-        if kind == "centre":
-            return self._centre(index, loaded, action.get("ids"))
+            return edits.judge(frame, doubt.key, at, judgement, loaded.source, near, label), {}
+        if kind == "center":
+            return self._center(index, loaded, action.get("ids"))
         if kind not in EDITS:
             raise ActionError("Unknown edit.")
         edit, names = EDITS[kind]
         change = edit(frame, *(action.get(name) for name in names))
+        change = follow(frame, change, self.spec.same_particle)
         there = [key for key, (_, after) in change.labels.items() if after is not None]
         return change, {"selected": there}
 
-    def _centre(self, index: int, loaded: Loaded, ids) -> tuple[Change, dict]:
-        """Put labels on the centre of their particle: those in ``ids``, or all if it is empty."""
+    def _center(self, index: int, loaded: Loaded, ids) -> tuple[Change, dict]:
+        """Put labels on the center of their particle: those in ``ids``, or all if it is empty."""
         labels = loaded.frame.labels
         if not isinstance(ids, list) or any(key not in labels for key in ids):
             raise ActionError("A selected particle is no longer in this frame.")
         ids = ids or [*labels]
-        # What isn't a particle has no centre, and moving it would make it look checked.
-        doubted = [(doubt.x, doubt.y) for doubt in self._doubts(index, loaded) or []]
+        # What isn't a particle has no center, and moving it would make it look checked.
+        doubted = [
+            (doubt.x, doubt.y)
+            for doubt in self._doubts(index, loaded) or []
+            if doubt.judgement in (None, "unsure")
+        ]
         near = self.spec.same_particle
         sure = [
             k for k in ids if all(math.dist((labels[k].x, labels[k].y), d) > near for d in doubted)
         ]
-        places = centred(self.read_pixels(index), labels, sure, self.spec.box_size)
-        change = edits.place(loaded.frame, places)
-        return change, {"centred": len(change.labels), "left": len(ids) - len(places)}
+        places = centered(self.read_pixels(index), labels, sure, self.spec.box_size)
+        change = follow(loaded.frame, edits.place(loaded.frame, places), near)
+        return change, {"centered": len(change.labels), "left": len(ids) - len(places)}
 
     def _doubts(self, index: int, loaded: Loaded) -> list[Doubt] | None:
         """The doubtful particles of a frame, or ``None`` if there is nothing to check them with."""
@@ -243,27 +248,32 @@ class Session:
                 self.read_pixels(index)
             except FrameError:
                 return None  # the page says so itself when it asks for the picture
-        fingerprint, ids = self._faint[index]
+        fingerprint, ids = self._faint.get(index, (None, frozenset()))
         if fingerprint != loaded.fingerprint:  # the label file changed while the picture was read
             ids = frozenset()
         return doubts(loaded.frame, loaded.source, ids, self.spec.same_particle)
 
     def _doubt(self, index: int, loaded: Loaded, key, label) -> Doubt:
-        """The doubtful particle that ``key`` names, or else any particle by its ``label`` number."""
-        found = self._doubts(index, loaded) or []
-        particle = loaded.frame.labels.get(label) if isinstance(label, int) else None
-        for doubt in found:
-            if doubt.key == key:
-                return doubt
-            if (
-                particle
-                and math.dist((particle.x, particle.y), (doubt.x, doubt.y))
-                <= self.spec.same_particle
-            ):
-                return doubt  # it was judged before, and moved a little since
-        if particle is None:
-            raise ActionError("That particle is no longer in this frame.")
-        return Doubt(particle.x, particle.y)
+        """The doubtful particle that ``key`` names, or any particle by its ``label`` number."""
+        found, frame = self._doubts(index, loaded) or [], loaded.frame
+        if label is None:
+            for doubt in found:
+                if doubt.key == key:
+                    return doubt
+        elif isinstance(label, int) and label in frame.labels:
+            particle, near = frame.labels[label], self.spec.same_particle
+
+            def away(doubt: Doubt) -> float:
+                return math.dist((particle.x, particle.y), (doubt.x, doubt.y))
+
+            # A doubt beside this label may be about another label that is closer to it.
+            own = [
+                doubt
+                for doubt in found
+                if away(doubt) <= near and edits.nearest(frame, doubt.x, doubt.y, near) == label
+            ]
+            return min(own, key=away, default=Doubt(particle.x, particle.y))
+        raise ActionError("That particle is no longer in this frame.")
 
     def undo(self, version) -> int | None:
         """Take back the last edit in this set. Returns its frame, or ``None``."""

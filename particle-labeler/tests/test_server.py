@@ -64,6 +64,20 @@ def test_other_websites_can_neither_read_nor_edit(client, headers):
     assert client.get(FRAME).json["version"] == version
 
 
+def test_a_browser_asking_for_another_website_is_told_no(client):
+    asks = {"Origin": "https://example.com", "Access-Control-Request-Method": "POST"}
+    answer = client.options(f"{FRAME}/act", headers=asks)
+    assert answer.status_code == 403
+    assert "Access-Control-Allow-Origin" not in answer.headers
+
+
+def test_every_answer_limits_what_a_browser_does_with_it(client):
+    for address in ("/", FRAME, "/nothing-here"):
+        headers = client.get(address).headers
+        assert "frame-ancestors 'none'" in headers["Content-Security-Policy"], address
+        assert headers["X-Content-Type-Options"] == "nosniff", address
+
+
 def test_a_plain_form_post_is_refused(client):
     assert client.post(f"{FRAME}/act", data="{}", content_type="text/plain").status_code == 400
     assert client.post(f"{FRAME}/act", json=[1]).status_code == 400

@@ -131,6 +131,66 @@ def test_a_late_answer_does_not_change_which_particle_is_dragged(page, training)
     assert after[1] == before[1] and after[3] == before[3]
 
 
+def test_nothing_is_edited_while_labels_are_being_centered(new_page, verified):
+    do(verified, 2, "move", ids=[2], dx=-8, dy=0)
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    held = Held(page, "**/frames/2/act")
+    page.tab.keyboard.press("a")
+    held.wait()
+    assert page.text("#saved") == "Centering" and page.tab.locator("#center").is_disabled()
+    mouse = page.tab.mouse
+    mouse.move(*page.at(242, 40))
+    mouse.down()
+    mouse.move(*page.at(242, 70), steps=3)
+    mouse.up()
+    page.tab.keyboard.press("a")
+    held.release()
+    page.settle()
+    assert len(held.routes) == 1
+    assert positions(verified, 2)[2] == pytest.approx((250, 40), abs=0.5)
+    page.tab.unroute("**/frames/2/act")
+    page.drag((250, 40), (250, 60))
+    assert positions(verified, 2)[2] == pytest.approx((250, 60), abs=1)
+
+
+def test_a_second_particle_can_be_judged_before_the_first_is_saved(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    held = Held(page, "**/frames/2/act")
+    page.tab.keyboard.press("]")
+    page.tab.keyboard.press("1")
+    held.wait()
+    page.tab.keyboard.press("]")
+    page.tab.keyboard.press("3")
+    held.release()
+    held.wait(2)
+    held.release(1)
+    page.settle()
+    assert verified.load(2).frame.judgements == {"170.0,80.0": "bead", "60.0,150.0": "unsure"}
+
+
+def test_a_late_judgement_does_not_move_the_view_during_a_drag(new_page, verified):
+    page = new_page().open("verified/frame_00002")
+    page.key("e")
+    page.key("]")
+    held = Held(page, "**/frames/2/act")
+    page.tab.keyboard.press("1")
+    held.wait()
+    view, mouse = page.state("view"), page.tab.mouse
+    mouse.move(*page.at(170, 80))
+    mouse.down()
+    mouse.move(*page.at(170, 90), steps=3)
+    held.release()
+    page.tab.wait_for_function("!labeler.saving")
+    assert page.state("view") == view
+    mouse.move(*page.at(170, 95), steps=3)
+    mouse.up()
+    held.wait(2)
+    held.release(1)
+    page.settle()
+    assert positions(verified, 2)[1] == pytest.approx((170, 95), abs=1)
+
+
 def test_a_failed_save_says_so_and_drops_the_edits_behind_it(page, training, monkeypatch):
     def fail(*_):
         raise OSError("No space left on device")

@@ -79,7 +79,7 @@ def _export(registry: Registry, args) -> None:
         if args.kind == "training":
             for spec in specs:
                 if spec.testing_only:
-                    print(f"{spec.id}: left out, because this video is human-verified")
+                    print(f"{spec.id}: left out, because this video is for testing only")
             specs = [spec for spec in specs if not spec.testing_only]
     counts = export(specs, args.out, args.kind, keep_out=registry.training_roots)
     for name, count in counts.items():

@@ -14,6 +14,7 @@ export const state = {
   offline: false,
   unsure: false, // the set was corrected on other pictures, and the user hasn't chosen to continue
   saving: 0,
+  centering: false, // labels are being centered, so a drag now would start from the wrong places
   failed: false, // the last edit was not saved
   tool: "add",
   show: "both",
@@ -99,8 +100,20 @@ export const framePath = (index) => `${setPath()}/frames/${index}`;
 
 /** Whether an edit can be made now. */
 export function editable() {
-  const { frame, image, opening, loading, offline, unsure } = state;
-  return Boolean(frame && !frame.error && image && !opening && !loading && !offline && !unsure);
+  const { frame, image, opening, loading, offline, unsure, centering } = state;
+  return Boolean(frame && !frame.error && image && !opening && !loading && !offline && !unsure && !centering);
+}
+
+/** Whether the mouse is still doing something, not only waiting for it to be saved. */
+export const dragging = () => Boolean(state.drag && !state.drag.done);
+
+/** The doubtful particle to judge, unless the user has selected something else since. */
+export function currentDoubt() {
+  const doubt = state.frame?.doubtful?.find(({ key }) => key === state.doubt);
+  if (!doubt || !state.selected.size) return doubt;
+  if (state.selected.size > 1) return undefined;
+  const [, x, y] = state.frame.labels.find(([id]) => state.selected.has(id)) ?? [];
+  return Math.hypot(doubt.x - x, doubt.y - y) <= state.set.box_size / 4 ? doubt : undefined;
 }
 
 /** Whether a frame is one of those to check. */

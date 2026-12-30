@@ -16,7 +16,7 @@ usage() {
     echo ""
     echo "Stages:"
     echo "  label             data-setup/lodestar_autolabeler.py  (LodeSTAR auto-labeling)"
-    echo "  particle-labeler  particle-labeler/  (label beads and cut crops in the browser)"
+    echo "  particle-labeler  particle-labeler/  (label particles and cut crops in the browser)"
     echo "  track             particle-tracking/track.py"
     echo "  render            verification/render.py"
     echo "  benchmark         verification/benchmark.py"

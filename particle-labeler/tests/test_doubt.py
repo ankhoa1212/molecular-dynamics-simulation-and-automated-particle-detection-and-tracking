@@ -108,7 +108,7 @@ def test_any_particle_can_be_unsure_and_changing_it_keeps_one_judgement(verified
     do(verified, 2, "judge", id=2, judgement="unsure")
     do(verified, 2, "move", ids=[2], dx=4, dy=0)
     do(verified, 2, "judge", id=2, judgement="bead")
-    assert verified.load(2).frame.judgements == {"250.0,40.0": "bead"}
+    assert verified.load(2).frame.judgements == {"254.0,40.0": "bead"}
 
 
 def test_a_judged_particle_that_is_deleted_later_is_not_listed(verified):
@@ -134,3 +134,71 @@ def test_unknown_particles_and_judgements_are_refused(verified):
 )
 def test_at_most_30_frames_are_to_be_checked(frames, step):
     assert check_every(frames) == step
+
+
+@pytest.mark.parametrize("judgement", ["bead", "unsure"])
+def test_a_judgement_moves_with_its_label_and_back(verified, judgement):
+    do(verified, 2, "judge", id=2, judgement=judgement)
+    do(verified, 2, "move", ids=[2], dx=-60, dy=30)
+    assert verified.load(2).frame.judgements == {"190.0,70.0": judgement}
+    do(verified, 2, "reshape", id=2, x=200, y=80, w=30, h=30)
+    assert verified.load(2).frame.judgements == {"200.0,80.0": judgement}
+    verified.undo(verified.version)
+    verified.undo(verified.version)
+    assert verified.load(2).frame.judgements == {"250.0,40.0": judgement}
+
+
+def test_judgements_of_labels_moved_onto_each_others_places_are_not_mixed_up(verified):
+    do(verified, 2, "move", ids=[3], dx=0, dy=-60)  # 250, 100
+    do(verified, 2, "judge", id=2, judgement="unsure")
+    do(verified, 2, "judge", id=3, judgement="bead")
+    do(verified, 2, "move", ids=[2, 3], dx=0, dy=60)
+    judged = verified.load(2).frame.judgements
+    assert judged == {"250.0,100.0": "unsure", "250.0,160.0": "bead"}
+
+
+def test_a_deleted_labels_judgement_does_not_pass_to_the_one_beside_it(verified):
+    do(verified, 2, "add", x=250, y=51)
+    do(verified, 2, "move", ids=[5], dx=0, dy=-4)  # 7 px from label 2
+    do(verified, 2, "judge", id=2, judgement="unsure")
+    do(verified, 2, "delete", ids=[2])
+    assert verified.load(2).frame.judgements == {}
+    verified.undo(verified.version)
+    assert verified.load(2).frame.judgements == {"250.0,40.0": "unsure"}
+
+
+def test_not_a_particle_removes_the_selected_one_of_two_close_labels(verified):
+    do(verified, 2, "add", x=250, y=51)
+    do(verified, 2, "move", ids=[5], dx=0, dy=-4)  # 7 px from label 2
+    do(verified, 2, "judge", id=2, judgement="bead")
+    do(verified, 2, "judge", id=5, judgement="not a bead")
+    assert sorted(positions(verified, 2)) == [0, 1, 2, 3, 4]
+    judged = verified.load(2).frame.judgements
+    assert judged == {"250.0,40.0": "bead", "250.0,47.0": "not a bead"}
+
+
+def test_repeating_not_a_particle_keeps_a_label_added_there_since(verified):
+    do(verified, 0, "judge", doubt="100.0,0.0", judgement="not a bead")
+    do(verified, 0, "add", x=103, y=2)
+    do(verified, 0, "judge", doubt="100.0,0.0", judgement="not a bead")
+    assert positions(verified, 0)[2] == (103, 2)
+    do(verified, 0, "judge", id=2, judgement="not a bead")  # this one is meant
+    assert 2 not in positions(verified, 0)
+
+
+def test_changing_not_a_particle_brings_back_moved_and_added_labels(verified):
+    do(verified, 2, "move", ids=[2], dx=-30, dy=5)
+    do(verified, 2, "add", x=120, y=190)
+    for key, place in ((2, "220.0,45.0"), (5, "120.0,190.0")):
+        do(verified, 2, "judge", id=key, judgement="not a bead")
+        assert key not in positions(verified, 2)
+        do(verified, 2, "judge", doubt=place, judgement="bead")
+    assert {(220, 45), (120, 190)} < set(positions(verified, 2).values())
+    assert len(positions(verified, 2)) == 6
+
+
+def test_labels_that_become_unreadable_while_the_picture_is_read(training, monkeypatch):
+    loaded = training.load(0)
+    monkeypatch.setattr(training, "read_pixels", lambda index: None)
+    answer = training.describe(0, loaded)
+    assert len(answer["labels"]) == 4 and not answer["doubtful"]

@@ -1,4 +1,4 @@
-"""Finds the true centre of a particle from the picture, starting from a label near it."""
+"""Finds the true center of a particle from the picture, starting from a label near it."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import numpy as np
 
 from particle_labeler.labels import Label
 
-# Measured on hand-corrected labels that were shifted by 4 to 12 px: 83% were centred again, half of
+# Measured on hand-corrected labels that were shifted by 4 to 12 px: 83% were centered again, half of
 # them within 0.5 px and all but 0.2% within 5 px.
 ALONE = 0.85  # a label with another one closer than this many particle sizes is left alone
-REACH = 0.4  # how far a label may move, and what is looked at around it, in particle sizes
-AGREE = 1.0  # px between the centres found from four sides, or else the centre is not clear
+# How far a label may move, and what is looked at around it, in particle sizes. It is less than half
+# of ALONE, so a label can't reach a center that another label is nearer to.
+REACH = 0.4
+AGREE = 1.0  # px between the centers found from four sides, or else the center is not clear
 STEPS = 8
 BATCH = 256
 BLUR = np.array([1, 4, 6, 4, 1]) / 16
@@ -25,9 +27,9 @@ def _blurred(windows: np.ndarray) -> np.ndarray:
 
 
 def _offsets(windows: np.ndarray) -> np.ndarray:
-    """From the middle of each window to the centre of what is in it.
+    """From the middle of each window to the center of what is in it.
 
-    Brightness changes towards or away from the middle of anything round, so the centre is where
+    Brightness changes towards or away from the middle of anything round, so the center is where
     the lines along the brightness gradients meet. That holds for a bright blob and for a grey
     disc with a dark border, where the brightest spot would not do.
     """
@@ -48,7 +50,7 @@ def _offsets(windows: np.ndarray) -> np.ndarray:
 
 
 def _settle(pixels: np.ndarray, starts: np.ndarray, reach: int) -> np.ndarray:
-    """The centre reached from each start, or NaN if it leads too far away or off the picture."""
+    """The center reached from each start, or NaN if it leads too far away or off the picture."""
     height, width = pixels.shape
     margin = reach + 2
     dy, dx = np.mgrid[-margin : margin + 1, -margin : margin + 1]
@@ -64,10 +66,10 @@ def _settle(pixels: np.ndarray, starts: np.ndarray, reach: int) -> np.ndarray:
     return found
 
 
-def centred(
+def centered(
     pixels: np.ndarray, labels: dict[int, Label], ids: Iterable[int], particle_size: float
 ) -> dict[int, tuple[float, float]]:
-    """Where the labels ``ids`` belong. Those whose particle has no clear centre are left out.
+    """Where the labels ``ids`` belong. Those whose particle has no clear center are left out.
 
     ``labels`` are all labels of the frame. Where they crowd together it isn't clear which particle
     belongs to which label, so those are left out too.
@@ -89,8 +91,5 @@ def centred(
         with np.errstate(invalid="ignore"):
             clear = (np.linalg.norm(again - ends, axis=2) <= AGREE).all(axis=0)
             clear &= np.linalg.norm(ends - starts, axis=1) <= reach
-        for key, start, end, ok in zip(batch, starts, ends, clear):
-            # Another label that is nearer to this centre has the better claim to it.
-            if ok and np.hypot(*(places - end).T).min() >= np.hypot(*(start - end)):
-                answer[key] = tuple(end.tolist())
+        answer.update((key, tuple(end.tolist())) for key, end, ok in zip(batch, ends, clear) if ok)
     return answer

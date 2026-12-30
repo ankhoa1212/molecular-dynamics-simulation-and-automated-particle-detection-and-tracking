@@ -1,7 +1,7 @@
 [project]
 name = "particle-labeler"
 version = "0.1.0"
-description = "Browser tool for labelling beads, correcting existing labels and cutting LodeSTAR training crops"
+description = "Browser tool for labelling particles, correcting existing labels and cutting LodeSTAR training crops"
 readme = "README.md"
 requires-python = ">=3.11"
 # Kept small on purpose: no PyTorch, no data-setup/ or detectors-common/, so that opening the

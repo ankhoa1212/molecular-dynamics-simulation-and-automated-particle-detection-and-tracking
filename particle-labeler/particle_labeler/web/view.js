@@ -1,6 +1,6 @@
 // The canvas: the frame at the chosen contrast, with its labels on top.
 
-import { $, changed, editable, onChange, sizeOf, state } from "./core.js";
+import { $, changed, currentDoubt, editable, onChange, sizeOf, state } from "./core.js";
 
 const canvas = $("canvas");
 const context = canvas.getContext("2d", { alpha: false });
@@ -52,7 +52,7 @@ export function pan(dx, dy) {
 }
 
 /** Put an image position in the middle, showing about `across` image pixels around it. */
-export function centreOn(x, y, across) {
+export function centerOn(x, y, across) {
   const scale = Math.min(canvas.clientWidth, canvas.clientHeight) / across;
   state.view = { scale, x: canvas.clientWidth / 2 - x * scale, y: canvas.clientHeight / 2 - y * scale };
   fitted = false;
@@ -190,21 +190,22 @@ export function handles() {
 
 /** Whether a doubtful particle has a ring: always the current one, and the ones still to judge. */
 export function hasRing({ key, judgement }) {
-  if (key === state.doubt) return true;
+  if (key === state.doubt && currentDoubt()) return true;
   return state.show !== "none" && (!judgement || judgement === "unsure");
 }
 
-/** How far a doubtful particle's ring is from its centre, in screen pixels. */
+/** How far a doubtful particle's ring is from its center, in screen pixels. */
 export const ringSize = () => Math.max(11, state.set.box_size * 0.85 * state.view.scale);
 
 function drawDoubts() {
+  const current = currentDoubt();
   for (const doubt of (state.frame.doubtful ?? []).filter(hasRing)) {
     const [x, y] = toScreen(doubt.x, doubt.y);
     context.beginPath();
     context.arc(x, y, ringSize(), 0, Math.PI * 2);
     context.strokeStyle = DOUBT;
-    context.lineWidth = doubt.key === state.doubt ? 3 : 1.5;
-    context.setLineDash(doubt.judgement === "unsure" && doubt.key !== state.doubt ? [3, 4] : []);
+    context.lineWidth = doubt === current ? 3 : 1.5;
+    context.setLineDash(doubt.judgement === "unsure" && doubt !== current ? [3, 4] : []);
     context.stroke();
   }
   context.setLineDash([]);

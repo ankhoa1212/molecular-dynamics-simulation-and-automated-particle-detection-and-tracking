@@ -42,11 +42,11 @@ def test_empty_and_missing_label_files_are_told_apart(tmp_path):
     assert source.load(0, "missing", SIZE) == ([], None)
 
 
-def test_centres_have_no_size_and_boxes_keep_their_own(tmp_path):
-    centres = csv_labels(tmp_path, "frame,x,y\n1,30.5,40.25\n")
-    (particle,), _ = centres.load(1, "", (0, 0))
+def test_centers_have_no_size_and_boxes_keep_their_own(tmp_path):
+    centers = csv_labels(tmp_path, "frame,x,y\n1,30.5,40.25\n")
+    (particle,), _ = centers.load(1, "", (0, 0))
     assert (particle.x, particle.y, particle.w, particle.h) == (30.5, 40.25, None, None)
-    assert centres.load(0, "", (0, 0))[0] == []
+    assert centers.load(0, "", (0, 0))[0] == []
 
     header = "frame,center_x,center_y,box_x,box_y,box_w,box_h\n"
     boxes = csv_labels(tmp_path, header + "0,151.0,62.0,89,0,124,124\n")

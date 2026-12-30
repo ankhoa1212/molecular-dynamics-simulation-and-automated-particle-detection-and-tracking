@@ -34,7 +34,7 @@ class SetSpec:
     labels: str | None = None
     check_every: int | None = None  # which frames to check; worked out from their number if None
     video_name: str | None = None  # names the exported dataset folder
-    testing_only: bool = False  # a human-verified video, whichever labels this set pairs it with
+    testing_only: bool = False  # a video that detectors are tested on, whichever labels it has here
 
     @property
     def folder(self) -> Path:
@@ -116,7 +116,11 @@ class Registry:
             self._corrections = self._path(settings["corrections_dir"])
             self._box_size = float(settings["box_size_px"])
             verified, training = settings.get("verified") or [], settings.get("training") or []
+            testing = settings.get("testing") or []
+            if not isinstance(testing, list) or not all(isinstance(name, str) for name in testing):
+                raise ValueError("testing must be a list of video names")
             self._testing = [name for entry in verified for name in self._video_names(entry)]
+            self._testing += testing
             self.training_roots = [self._path(root) for root in training]
             specs = [self._verified(entry) for entry in verified]
             for root in self.training_roots:
@@ -151,7 +155,7 @@ class Registry:
                 names += found or [Path(pattern).stem]
         return names
 
-    def _is_verified(self, video: str) -> bool:
+    def _for_testing(self, video: str) -> bool:
         return any(fnmatch.fnmatchcase(video, name) for name in self._testing)
 
     def unused_corrections(self) -> list[Path]:
@@ -209,7 +213,7 @@ class Registry:
                     images=folder / "images",
                     labels=str(folder / "labels"),
                     video_name=video,
-                    testing_only=self._is_verified(video),
+                    testing_only=self._for_testing(video),
                 )
             )
         return specs
@@ -248,6 +252,6 @@ class Registry:
                 images=None if is_video else path,
                 labels=labels,
                 video_name=name.removesuffix(DATASET_SUFFIX),
-                testing_only=self._is_verified(name.removesuffix(DATASET_SUFFIX)),
+                testing_only=self._for_testing(name.removesuffix(DATASET_SUFFIX)),
             )
         )

@@ -1,13 +1,13 @@
 // The mouse: adding, selecting, moving and resizing particles, and cutting patches.
 
-import { $, changed, editable, notify, onChange, sizeOf, state } from "./core.js";
+import { $, changed, currentDoubt, dragging, editable, notify, onChange, sizeOf, state } from "./core.js";
 import { pickDoubt } from "./doubts.js";
 import { act, crop } from "./frames.js";
 import { HANDLE, canvas, handles, pan, toImage, zoom } from "./view.js";
 
 const CLICK = 5; // a press that moves less than this many screen pixels is a click
 
-/** The particle whose centre is closest to an image position, if the position is on that particle. */
+/** The particle whose center is closest to an image position, if the position is on that particle. */
 function particleAt(x, y) {
   let best = null;
   let least = Infinity;
@@ -134,6 +134,7 @@ async function finish(drag) {
       state.selected = picked;
     } else if (!drag.shift) state.selected = new Set(particle === undefined ? [] : [particle]);
   }
+  if (state.selected.size && !currentDoubt()) state.doubt = null;
 }
 
 export function cancelDrag() {
@@ -143,7 +144,7 @@ export function cancelDrag() {
 
 canvas.addEventListener("pointerdown", (event) => {
   // A finished drag stays on screen until it is saved, but must not hold up the next click.
-  if (state.drag && !state.drag.done) return;
+  if (dragging()) return;
   document.activeElement?.blur(); // so that a key such as Delete acts on the particles
   state.drag = start(event);
   if (state.drag) canvas.setPointerCapture(event.pointerId);
@@ -189,7 +190,7 @@ canvas.addEventListener(
   "wheel",
   (event) => {
     event.preventDefault();
-    if (state.drag && !state.drag.done && state.drag.kind !== "pan") return;
+    if (dragging() && state.drag.kind !== "pan") return;
     // A mouse wheel sends big steps and a touchpad small ones, so follow the distance.
     const distance = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
     zoom(Math.exp(-Math.max(-200, Math.min(200, distance)) * 0.0018), event.offsetX, event.offsetY);

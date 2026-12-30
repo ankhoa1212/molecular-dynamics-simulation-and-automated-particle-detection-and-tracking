@@ -288,7 +288,8 @@ export function step(kind) {
       goTo(answer.frame);
       return null;
     }
-    return answer.doubtful?.find(({ key, judgement }) => judgement !== (before.get(key) ?? null)) ?? null;
+    // One that wasn't there before only moved along with its label.
+    return answer.doubtful?.find(({ key, judgement }) => before.has(key) && judgement !== before.get(key)) ?? null;
   });
 }
 
